@@ -4898,6 +4898,36 @@ def test_a_portions_clip_length_is_its_pictures_never_the_containers():
             handoff.probe_video_frames = orig[1]
 
 
+def test_a_video_streams_length_is_its_counted_frames_never_duration_times_rate():
+    """Round 3 (Codex 2026-12-01, owner terms 85): with no `nb_frames`, 0453f37's
+    probe_video_frames still ESTIMATED floor(stream duration × r_frame_rate) —
+    on variable-rate media that can overstate the clip, and the length test
+    stubbed the helper, so nothing saw it. The REAL helper runs here, on an
+    ffprobe answer with a duration and a rate but no frame count: the length
+    is unknown, never estimated."""
+    import shutil
+    import subprocess as sp
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="oside-p5-r3-")
+    clip = os.path.join(tmp, "vfr.mp4")
+    open(clip, "wb").close()
+    answers = [
+        ({"r_frame_rate": "24/1", "duration": "5.000000"}, None),                    # no count: unknown
+        ({"r_frame_rate": "24/1", "duration": "5.000000", "nb_frames": "N/A"}, None),
+        ({"r_frame_rate": "24/1", "duration": "5.000000", "nb_frames": "96"}, 96),  # a real count
+    ]
+    orig = (handoff.shutil.which, handoff.subprocess.run)
+    try:
+        handoff.shutil.which = lambda name: "/usr/bin/" + name
+        for stream, want in answers:
+            handoff.subprocess.run = lambda *a, s=stream, **k: sp.CompletedProcess(
+                a[0], 0, stdout=json.dumps({"streams": [s]}), stderr="")
+            assert handoff.probe_video_frames(clip) == want, (stream, handoff.probe_video_frames(clip), want)
+    finally:
+        handoff.shutil.which, handoff.subprocess.run = orig
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_a_portion_clip_is_chosen_by_its_file_path_never_by_its_name():
     """Round 2 (Codex 2026-12-01): build and verify chose a portion's
     media-pool item by BASENAME, so a namesake from another folder that won

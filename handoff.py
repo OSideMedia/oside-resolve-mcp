@@ -248,30 +248,24 @@ def probe_video_frames(path: str) -> int | None:
     """The first VIDEO stream's own frame count via ffprobe — never the
     container duration, which runs to the end of the LONGEST stream, so sound
     that outlasts the picture would count frames the clip does not have
-    (round 2, Codex 2026-12-01). The stream's `nb_frames` when its header
-    carries one, else the stream's own duration × its rate, floored. None when
-    ffprobe is absent or the stream says neither: the length is then unknown,
-    and a portion on it is refused before any append."""
+    (round 2, Codex 2026-12-01). Only the stream's own `nb_frames` counts.
+    Round 3 (owner terms 85): no estimate from duration × rate — on
+    variable-rate media it can overstate the clip. None when ffprobe is absent
+    or the stream carries no frame count: the length is then unknown, and a
+    portion on it is refused before any append."""
     if not shutil.which("ffprobe") or not os.path.isfile(path):
         return None
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=nb_frames,duration,r_frame_rate", "-of", "json", path],
+             "stream=nb_frames", "-of", "json", path],
             capture_output=True, text=True, timeout=20, check=False,
         ).stdout
         stream = (json.loads(out or "{}").get("streams") or [{}])[0]
     except (subprocess.SubprocessError, ValueError, OSError, AttributeError):
         return None
     n = str(stream.get("nb_frames") or "")
-    if n.isdigit() and int(n) > 0:
-        return int(n)
-    num, _, den = str(stream.get("r_frame_rate") or "").partition("/")
-    try:
-        frames = math.floor(Fraction(str(stream["duration"])) * Fraction(int(num), int(den or 1)))
-    except (KeyError, ValueError, ZeroDivisionError, TypeError):
-        return None
-    return frames if frames > 0 else None
+    return int(n) if n.isdigit() and int(n) > 0 else None
 
 
 def cue_color_map(speakers) -> dict:

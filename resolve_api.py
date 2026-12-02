@@ -811,9 +811,9 @@ def clip_duration_frames(item, timeline_fps: float | None = None) -> int | None:
 
 def clip_video_frames(item) -> int | None:
     """A VIDEO item's own frame count, the unit a portion is trimmed in:
-    Resolve's `Frames`, else the file's video stream (ffprobe `nb_frames`, or
-    the stream's own duration), else None. Never the container duration and
-    never a timecode estimate — sound that outlasts the picture would count
+    Resolve's `Frames`, else the file's video stream's own frame count
+    (ffprobe `nb_frames`), else None. Never the container duration, never
+    duration × rate (round 3) and never a timecode estimate — sound that outlasts the picture would count
     frames the clip does not have (round 2, Codex 2026-12-01). None refuses a
     portion before any append."""
     try:

@@ -22,8 +22,9 @@ exporter half (OSIDE) lands after this reader is verified.
   and kin), so no slack can move either end outward. A clip whose rate or length the
   media pool will not report is refused before any append (the dry run says
   `wouldBuild: false`), never trimmed on an estimate. The length is the clip's own
-  VIDEO frames (Resolve's `Frames`, else the file's video stream), never the
-  container's duration, which audio outlasting the picture would stretch. A
+  VIDEO frames (Resolve's `Frames`, else the video stream's own frame count),
+  never the container's duration, which audio outlasting the picture would
+  stretch, and never duration × rate, which variable-rate media can overstate. A
   portion's media-pool item is chosen by the package file's path, never its name,
   in the build and the gate alike; a bin holding only a namesake refuses it. The shot goes in as clip-info `AppendToTimeline` with `startFrame` /
   `endFrame` and nothing else (no `mediaType`, so the clip's own sound comes with it;
