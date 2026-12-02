@@ -45,7 +45,8 @@ exporter half (OSIDE) lands after this reader is verified.
   - `V1 trim <clip>`: the source frames Resolve reports, against the portion's item
     frames [startFrame, endFrame). The start is exact and the end never past
     endFrame. One frame short at the end passes only where the clip's and the
-    timeline's rates differ: Resolve's conformance loss, named in the row
+    timeline's rates differ and Resolve reports at least one source frame laid:
+    Resolve's conformance loss, named in the row
     (`conformanceLoss`). Any other shortfall fails, and so does a laid length that
     cannot hold the source frames (a retime). The clip must be the expected
     media-pool item. Nothing is certified on an estimated clip rate, an unread
@@ -55,8 +56,9 @@ exporter half (OSIDE) lands after this reader is verified.
     (picture-to-sound offset zero). A clip the pool will not describe, or whose
     picture's trim did not pass, is `unverified`, and that is a failure, never a pass.
   - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up,
-    measured against the plan's conformed, floored lengths. It is never certified
-    past an uncertified trim.
+    measured against the plan's conformed, floored lengths. Every start, and the
+    last clip's end, is held within ±1 of the plan, so drift that adds up at the
+    tail fails too. It is never certified past an uncertified trim.
   - `provisional footage marked`: Blue, the tag, the exact name, the label line and
     the outcome line.
   - `cues on trimmed shots as written`: reads the BUILT markers inside each trimmed

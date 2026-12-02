@@ -351,7 +351,8 @@ The full surface, with the behaviour each one guarantees.
      - The start must be exact: no excluded footage at the head, no intended frame
        lost. The end must never pass endFrame: no excluded footage at the tail.
      - One frame short at the end passes only where the clip's rate and the
-       timeline's differ. That is Resolve's conformance loss, and the row names it
+       timeline's differ and Resolve reports at least one source frame laid (an
+       empty reported interval always FAILS). That is Resolve's conformance loss, and the row names it
        in `detail` and `conformanceLoss`. A 24 fps clip on 23.976 loses its last
        frame exactly as whole clips do (120 → 119). Two frames short, or one at
        equal rates, FAILS and names the lost frames.
@@ -372,7 +373,9 @@ The full surface, with the behaviour each one guarantees.
    - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up.
      Every start is within ±1 of where the plan's lengths put it: a portion's
      conformed length, floored as Resolve lays it, which every marker, cue and VO
-     line was placed by. It is never certified past an uncertified trim.
+     line was placed by. The last clip's END is held to the same ±1 against where
+     the plan's lengths put the end, with drift carried through, so shortfalls that
+     add up at the tail fail. It is never certified past an uncertified trim.
    - `provisional footage marked`: each provisional shot's marker is still its Blue,
      tagged shot marker. Its name is exactly as built (outcome, then the label), its
      note starts with the label, and an unapproved take keeps its outcome line. The
