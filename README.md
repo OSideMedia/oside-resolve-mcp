@@ -1,4 +1,4 @@
-[![version](https://img.shields.io/badge/version-0.8.3-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.9.0-blue)](CHANGELOG.md)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![DaVinci Resolve](https://img.shields.io/badge/DaVinci%20Resolve-Studio%2021.1%20(measured)-e8552d)](https://www.blackmagicdesign.com/products/davinciresolve)
 [![platform](https://img.shields.io/badge/platform-MCP%20%7C%20Claude%20Code-8a3ffc)](https://modelcontextprotocol.io)
@@ -95,6 +95,43 @@ that shot's first frame:
 
 Everything else — dialogue cues, in-frame text worklists, the look block — is
 optional and described under [The tools](#the-tools).
+
+### v1.1: a selected portion, and provisional footage (0.9.0)
+
+Two optional keys per video. A package that carries a `portion` anywhere is
+`"format": "oside-davinci/v1.1"`; so is one carrying provisional footage when
+the studio writes it. Everything else stays `oside-davinci/v1`, and this
+reader builds a v1 package exactly as 0.8.3 did. **A reader older than 0.9.0
+refuses a v1.1 package** (`Not an oside-davinci/v1 manifest`) — that refusal
+is what stops an old reader laying a whole clip where a portion was chosen.
+
+```json
+{ "file": "videos/shot2.mp4", "bin": "VIDEOS", "sceneIndex": 1, "shotIndex": 2,
+  "shotNumber": "2", "portion": { "start": 1.01, "end": 3.0 } },
+{ "file": "videos/shot3.mp4", "bin": "VIDEOS", "sceneIndex": 2, "shotIndex": 1,
+  "shotNumber": "1", "provisional": "unreviewed" }
+```
+
+- **`portion: {start, end}`** — seconds on the ORIGINAL clip, the part of the
+  take the director chose. It is turned into the clip's own frames at the
+  clip's own rate (read off the media pool): the start rounds **up** and the
+  exclusive end rounds **down**, so a frame only partly inside the portion is
+  never laid. At 24 fps, 1.01–3.0 s is item frames 25 up to (not including) 72.
+  The clip goes onto V1 trimmed to those frames, picture and its own sound
+  together; the source file is untouched — the trim is an edit, not a cut
+  file, and the editor can still open the handles. A portion that holds no
+  whole frame, or ends past its clip, is refused before any timeline exists.
+  A portion never rides on provisional footage.
+- **`provisional: "approved" | "unreviewed"`** — footage standing in for the
+  shot's chosen take. Its Blue shot marker keeps its colour, tag and shot,
+  and gains `· PROVISIONAL — APPROVED` (or `UNREVIEWED`) in its name and the
+  same words at the head of its note; the outcome already there stays. No clip
+  colour. Read in a v1 package too: the studio has written it since before
+  v1.1.
+
+Cues, text tasks and narration are **never moved, retimed or dropped to fit a
+portion**: they are laid from the trimmed shot's first frame exactly as before,
+and the gate names any cue that now runs past the end of its trimmed shot.
 
 ## Requirements
 
@@ -295,6 +332,22 @@ The full surface, with the behaviour each one guarantees.
    a stock marker is required when the manifest names a `stockIntent`; and a
    worklist the manifest names but which is not on disk is reported rather than
    silently passing.
+   **Portions and provisional footage (0.9.0)** — rows that appear only when
+   the package carries them, so a v1 package's table is 0.8.3's:
+   - `V1 trim <clip>`, one per portion: the laid clip's in point (left offset)
+     and length against the portion's frames at the clip's own rate, ±1 frame
+     (a clip at another rate conforms by duration). An unreadable left offset,
+     or a clip rate the media pool would not report, FAILS — a trim nobody
+     could see, or could only estimate, is not certified.
+   - `A1 trim <clip>`: the clip's own sound starts with its picture and is
+     trimmed the same way, ±1 frame (advisory when the media pool will not say
+     whether the clip has sound).
+   - `V1 clips follow each other`: no gap, no overlap, and no drift that adds
+     up — every start within ±1 of where the intended lengths put it.
+   - `provisional footage marked`: each provisional shot's marker says its
+     kind in name and note, and names the shots in `detail`.
+   - `cues inside their trimmed shot` (advisory, never fails): each cue on a
+     trimmed shot that runs past its end, or could not be laid, by name.
 
 5. `snapshot_timeline(out_path, timeline_name=None)` (0.7.0) — export a
    timeline (the current one by default) as **OTIO** to a NEW file, and return
@@ -375,9 +428,12 @@ The full surface, with the behaviour each one guarantees.
    the motion-graphics source and a `snapshot_timeline` export is the intended one.
 
 Plus `resolve_status` (with a `capabilities` block — `{"manifest":
-"oside-davinci/v1", "features": ["placements","cues","dry_run","verify_v2",
-"vo_track","look","text_tasks", …, "sfx_plan", "snapshot_stamp", "sfx_plan_project"], "sfxPlan": "oside-sfx-plan/v1", "version"}` — returned even when Resolve is unreachable, so OSIDE can compare
-before it relies on a feature), `launch_resolve`, `list_templates`, and
+"oside-davinci/v1", "manifests": ["oside-davinci/v1", "oside-davinci/v1.1"],
+"features": ["placements","cues","dry_run","verify_v2",
+"vo_track","look","text_tasks", …, "sfx_plan", "snapshot_stamp", "sfx_plan_project",
+"portions", "provisional_mark"], "sfxPlan": "oside-sfx-plan/v1", "version"}` — returned even when Resolve is unreachable, so OSIDE can compare
+before it relies on a feature; `manifest` stays the v1 name for readers of the
+0.8 block), `launch_resolve`, `list_templates`, and
 `export_template(kind)` (snapshot a live template project to `templates/`).
 One MCP prompt, `handoff`, carries the recipe below. Every tool declares MCP
 annotations (`readOnlyHint` / `destructiveHint` / `idempotentHint` /
@@ -395,6 +451,14 @@ manifest's project name): before that project exists, bins read `unknown —
 not imported yet`, `wouldBuild` is judged on disk and fps comes from the
 kind's template — Resolve being open on some other project no longer turns
 every file into `missing where:"bin"`.
+
+`pipeline.py --features` (0.9.0) is the studio's **pre-build check**: it
+prints `{"ok": true, "featuresOnly": true, "capabilities": {…}, "features":
+[…]}` and exits 0 — no manifest, no Resolve, no project touched. Run it before
+any timeline is made and refuse a package whose wanted features (`portions`,
+`provisional_mark`) are not listed. A reader older than 0.9.0 answers with a
+usage error, exit 2 and nothing on stdout: read that as "features not
+declared" and refuse.
 
 ## Self-test
 
@@ -528,7 +592,15 @@ appear in the tool's `error` field.
 | `outcome: failed` — `'X' now holds a..b, into this row's c..d: the clip laid before it ran long` | a conformed clip landed a frame longer than planned (accepted, within its tolerance) and now covers the next row's first frame; that row was NOT appended, because Resolve would have laid it at the track's tail | move that row a frame later in the plan (or trim the clip before it), then re-run with `resume=True` |
 | `no before-snapshot, so nothing was laid: …` | no before-snapshot to judge with: the export wrote 0 bytes, or failed outright (a disk error included) | check the disk has room and no modal is open in Resolve; retry |
 | `laid N clip(s) but the after-snapshot failed, so nothing is proven` / `… the before/after comparison could not run …` | the clips ARE on the track, but the after-export failed (a disk error included) or could not be compared, so nothing proves the other tracks are untouched; the report keeps `placed` and the ledger records them | check the other tracks by eye or with `snapshot_timeline`; the laid rows read `alreadyPlaced` on a re-run |
-| `Manifest not found` / `Not an oside-davinci/v1 manifest` | wrong path, or not a package this server understands | point at the package's `manifest.json`; compare `resolve_status().capabilities.manifest` |
+| `manifest.videos[i].portion must be an object with numeric `start` and `end` in seconds` | the portion is a string, a list, or one of its ends is missing, text, true/false or not a finite number — a hand edit or another producer | the studio writes `portion: {start, end}` in seconds on the original clip; fix it or re-export |
+| `manifest.videos[i].portion.start must be 0 or more seconds` | a negative start | re-export, or set the portion again in the studio |
+| `manifest.videos[i].portion.end must be after its start` | an empty or reversed portion | set the portion again in the studio, or clear it to lay the whole clip |
+| `manifest.videos[i].portion needs format oside-davinci/v1.1` | a portion in a package marked `oside-davinci/v1` — a 0.8 reader would lay the whole clip without a word | re-export from a studio that writes v1.1 for portions |
+| `manifest.videos[i].portion is on provisional footage` | a portion travels only with the shot's chosen take, never on stand-in footage | re-export; the studio drops the portion when the shot plays provisional footage |
+| `manifest.videos[i].provisional must be 'approved', 'unreviewed' or absent` | another word, a number or a list | the studio writes one of the two words, or leaves the key out |
+| `manifest.videos[i].portion … holds no whole frame of <clip> at its N fps` | the portion is shorter than one frame once its start rounds up and its end rounds down at the clip's own rate — refused before any timeline is made, dry run included. Offline the rate is only an estimate, so the plan WARNS instead | widen the portion in the studio, or clear it to lay the whole clip |
+| `manifest.videos[i].portion ends at … past the end of <clip> (N frames at R fps)` | the portion runs past the clip the media pool holds — a different file under the same name, or a portion set on another take | set the portion again in the studio and re-export |
+| `Manifest not found` / `Not an oside-davinci/v1 or v1.1 manifest` (0.8 and older: `Not an oside-davinci/v1 manifest`) | wrong path, or not a package this server understands — an older server says the second sentence for every v1.1 package, on purpose | point at the package's `manifest.json`; compare `resolve_status().capabilities.manifests`; a v1.1 package needs 0.9.0 or later |
 
 ## Contributing
 

@@ -1,0 +1,978 @@
+{
+ "dryOffline": {
+  "ok": true,
+  "dryRun": true,
+  "timeline": "EDIT 01",
+  "clips": 3,
+  "markers": 3,
+  "voClips": 3,
+  "voUnderShot": 1,
+  "voAtHead": 2,
+  "voLoose": 0,
+  "voLooseLabels": [],
+  "cueMarkers": 3,
+  "textTaskMarkers": 2,
+  "wouldBuild": true,
+  "missing": [],
+  "plan": {
+   "timeline": "EDIT 01",
+   "resolveConnected": false,
+   "targetProject": null,
+   "voTrack": "VO",
+   "fps": 23.976,
+   "fpsSource": "template",
+   "clips": [
+    {
+     "index": 1,
+     "shot": "scene 1 shot 1A",
+     "shotNumber": "1A",
+     "file": "videos/scene01_shot1A.mp4",
+     "onDisk": true,
+     "inBin": "unknown — Resolve not connected",
+     "durationFrames": null,
+     "durationSource": "unknown",
+     "startFrame": 0
+    },
+    {
+     "index": 2,
+     "shot": "scene 1 shot 2",
+     "shotNumber": "2",
+     "file": "videos/scene01_shot2.mp4",
+     "onDisk": true,
+     "inBin": "unknown — Resolve not connected",
+     "durationFrames": null,
+     "durationSource": "unknown",
+     "startFrame": null
+    },
+    {
+     "index": 3,
+     "shot": "scene 2 shot 1",
+     "shotNumber": "1",
+     "file": "videos/scene02_shot1.mp4",
+     "onDisk": true,
+     "inBin": "unknown — Resolve not connected",
+     "durationFrames": null,
+     "durationSource": "unknown",
+     "startFrame": null
+    }
+   ],
+   "markers": [
+    {
+     "frame": 0,
+     "color": "Blue",
+     "duration": 1,
+     "name": "shot 1A",
+     "note": "Ada enters the diner.",
+     "shot": "scene 1 shot 1A",
+     "file": "scene01_shot1A.mp4",
+     "outcome": "approved"
+    },
+    {
+     "frame": null,
+     "color": "Blue",
+     "duration": 1,
+     "name": "shot 2 · PENDING TAKE",
+     "note": "UNAPPROVED TAKE (outcome: pending) — exported on purpose, not a dailies verdict.\nAda and Ben at the counter.",
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "outcome": "pending",
+     "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+    },
+    {
+     "frame": null,
+     "color": "Blue",
+     "duration": 1,
+     "name": "shot 1",
+     "note": "Ben crosses the street.",
+     "shot": "scene 2 shot 1",
+     "file": "scene02_shot1.mp4",
+     "outcome": "approved",
+     "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+    }
+   ],
+   "vo": [
+    {
+     "file": "vo/vo01_narrator.mp3",
+     "label": "Narrator",
+     "onDisk": true,
+     "inBin": "unknown — Resolve not connected",
+     "track": "VO",
+     "mode": "atHead",
+     "targetShot": null,
+     "targetFile": null,
+     "startFrame": 0,
+     "reason": "no placements (board-wide VO)"
+    },
+    {
+     "file": "vo/vo02_scene01-shot2_ada.mp3",
+     "label": "Ada",
+     "onDisk": true,
+     "inBin": "unknown — Resolve not connected",
+     "track": "VO PINS",
+     "mode": "underShot",
+     "targetShot": "scene 1 shot 2",
+     "targetFile": "videos/scene01_shot2.mp4",
+     "startFrame": null
+    },
+    {
+     "file": "vo/vo03_scene02-shot9_ben.mp3",
+     "label": "Ben",
+     "onDisk": true,
+     "inBin": "unknown — Resolve not connected",
+     "track": "VO",
+     "mode": "atHead",
+     "targetShot": null,
+     "targetFile": null,
+     "startFrame": 0,
+     "reason": "pinned shot has no clip in this package"
+    }
+   ],
+   "cueMarkers": [
+    {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "duration": 24,
+     "durationSource": "estimate",
+     "color": "Cyan",
+     "name": "Ada",
+     "note": "Two coffees, please.",
+     "frame": null,
+     "limit": null,
+     "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+    },
+    {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "duration": 24,
+     "durationSource": "estimate",
+     "color": "Green",
+     "name": "Ben",
+     "note": "Make mine black.",
+     "frame": null,
+     "limit": null,
+     "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+    },
+    {
+     "shot": "scene 2 shot 1",
+     "file": "scene02_shot1.mp4",
+     "duration": 48,
+     "durationSource": "estimate",
+     "color": "Green",
+     "name": "Ben",
+     "note": "I never liked this town, Ada.",
+     "frame": null,
+     "limit": null,
+     "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+    }
+   ],
+   "textTaskMarkers": [
+    {
+     "shot": "scene 1 shot 1A",
+     "file": "scene01_shot1A.mp4",
+     "frame": 2,
+     "name": "Text: OPEN ALL NIGHT",
+     "note": "\"OPEN ALL NIGHT\"; shot 1A; lay this as a title over the clip — the generation deliberately did not render it",
+     "limit": null
+    },
+    {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "frame": null,
+     "limit": null,
+     "name": "Text: CLOSED",
+     "note": "\"CLOSED\"; shot 2; lay this as a title over the clip — the generation deliberately did not render it",
+     "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+    }
+   ],
+   "missing": [],
+   "wouldBuild": true,
+   "cuesEnabled": true,
+   "cuesFile": "dialogue-cues.csv",
+   "textTasksFile": "text-tasks.csv",
+   "sidecarWarnings": [],
+   "resolveError": "Resolve connection disabled (OSIDE_RESOLVE_OFFLINE is set)."
+  }
+ },
+ "dryConnected": {
+  "ok": true,
+  "dryRun": true,
+  "timeline": "EDIT 01",
+  "clips": 3,
+  "markers": 3,
+  "voClips": 3,
+  "voUnderShot": 1,
+  "voAtHead": 2,
+  "voLoose": 0,
+  "voLooseLabels": [],
+  "cueMarkers": 3,
+  "textTaskMarkers": 2,
+  "wouldBuild": true,
+  "missing": [],
+  "plan": {
+   "timeline": "EDIT 01",
+   "resolveConnected": true,
+   "targetProject": null,
+   "voTrack": "VO",
+   "fps": 23.976,
+   "fpsSource": "resolve",
+   "clips": [
+    {
+     "index": 1,
+     "shot": "scene 1 shot 1A",
+     "shotNumber": "1A",
+     "file": "videos/scene01_shot1A.mp4",
+     "onDisk": true,
+     "inBin": true,
+     "durationFrames": 120,
+     "durationSource": "resolve",
+     "startFrame": 0
+    },
+    {
+     "index": 2,
+     "shot": "scene 1 shot 2",
+     "shotNumber": "2",
+     "file": "videos/scene01_shot2.mp4",
+     "onDisk": true,
+     "inBin": true,
+     "durationFrames": 96,
+     "durationSource": "resolve",
+     "startFrame": 120
+    },
+    {
+     "index": 3,
+     "shot": "scene 2 shot 1",
+     "shotNumber": "1",
+     "file": "videos/scene02_shot1.mp4",
+     "onDisk": true,
+     "inBin": true,
+     "durationFrames": 200,
+     "durationSource": "resolve",
+     "startFrame": 216
+    }
+   ],
+   "markers": [
+    {
+     "frame": 0,
+     "color": "Blue",
+     "duration": 1,
+     "name": "shot 1A",
+     "note": "Ada enters the diner.",
+     "shot": "scene 1 shot 1A",
+     "file": "scene01_shot1A.mp4",
+     "outcome": "approved"
+    },
+    {
+     "frame": 120,
+     "color": "Blue",
+     "duration": 1,
+     "name": "shot 2 · PENDING TAKE",
+     "note": "UNAPPROVED TAKE (outcome: pending) — exported on purpose, not a dailies verdict.\nAda and Ben at the counter.",
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "outcome": "pending"
+    },
+    {
+     "frame": 216,
+     "color": "Blue",
+     "duration": 1,
+     "name": "shot 1",
+     "note": "Ben crosses the street.",
+     "shot": "scene 2 shot 1",
+     "file": "scene02_shot1.mp4",
+     "outcome": "approved"
+    }
+   ],
+   "vo": [
+    {
+     "file": "vo/vo01_narrator.mp3",
+     "label": "Narrator",
+     "onDisk": true,
+     "inBin": true,
+     "track": "VO",
+     "mode": "atHead",
+     "targetShot": null,
+     "targetFile": null,
+     "startFrame": 0,
+     "reason": "no placements (board-wide VO)"
+    },
+    {
+     "file": "vo/vo02_scene01-shot2_ada.mp3",
+     "label": "Ada",
+     "onDisk": true,
+     "inBin": true,
+     "track": "VO PINS",
+     "mode": "underShot",
+     "targetShot": "scene 1 shot 2",
+     "targetFile": "videos/scene01_shot2.mp4",
+     "startFrame": 120
+    },
+    {
+     "file": "vo/vo03_scene02-shot9_ben.mp3",
+     "label": "Ben",
+     "onDisk": true,
+     "inBin": true,
+     "track": "VO",
+     "mode": "atHead",
+     "targetShot": null,
+     "targetFile": null,
+     "startFrame": 0,
+     "reason": "pinned shot has no clip in this package"
+    }
+   ],
+   "cueMarkers": [
+    {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "duration": 24,
+     "durationSource": "estimate",
+     "color": "Cyan",
+     "name": "Ada",
+     "note": "Two coffees, please.",
+     "frame": 121,
+     "limit": 216
+    },
+    {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "duration": 24,
+     "durationSource": "estimate",
+     "color": "Green",
+     "name": "Ben",
+     "note": "Make mine black.",
+     "frame": 145,
+     "limit": 216
+    },
+    {
+     "shot": "scene 2 shot 1",
+     "file": "scene02_shot1.mp4",
+     "duration": 48,
+     "durationSource": "estimate",
+     "color": "Green",
+     "name": "Ben",
+     "note": "I never liked this town, Ada.",
+     "frame": 217,
+     "limit": 416
+    }
+   ],
+   "textTaskMarkers": [
+    {
+     "shot": "scene 1 shot 1A",
+     "file": "scene01_shot1A.mp4",
+     "frame": 2,
+     "name": "Text: OPEN ALL NIGHT",
+     "note": "\"OPEN ALL NIGHT\"; shot 1A; lay this as a title over the clip — the generation deliberately did not render it",
+     "limit": 120
+    },
+    {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "frame": 169,
+     "name": "Text: CLOSED",
+     "note": "\"CLOSED\"; shot 2; lay this as a title over the clip — the generation deliberately did not render it",
+     "limit": 216
+    }
+   ],
+   "missing": [],
+   "wouldBuild": true,
+   "cuesEnabled": true,
+   "cuesFile": "dialogue-cues.csv",
+   "textTasksFile": "text-tasks.csv",
+   "sidecarWarnings": []
+  }
+ },
+ "build": {
+  "ok": true,
+  "dryRun": false,
+  "timeline": "EDIT 01",
+  "clips": 3,
+  "markers": 3,
+  "voClips": 3,
+  "voUnderShot": 1,
+  "voAtHead": 1,
+  "voLoose": 1,
+  "voLooseLabels": [
+   "Ben"
+  ],
+  "cueMarkers": 3,
+  "textTaskMarkers": 2,
+  "voTrack": "VO",
+  "voTrackIndex": 2,
+  "cueMarkersSkipped": [],
+  "textTaskMarkersSkipped": [],
+  "wouldBuild": true,
+  "missing": [],
+  "plan": {
+   "timeline": "EDIT 01",
+   "resolveConnected": true,
+   "targetProject": null,
+   "voTrack": "VO",
+   "fps": 23.976,
+   "fpsSource": "resolve",
+   "clips": [
+    {
+     "index": 1,
+     "shot": "scene 1 shot 1A",
+     "shotNumber": "1A",
+     "file": "videos/scene01_shot1A.mp4",
+     "onDisk": true,
+     "inBin": true,
+     "durationFrames": 120,
+     "durationSource": "timeline",
+     "startFrame": 0
+    },
+    {
+     "index": 2,
+     "shot": "scene 1 shot 2",
+     "shotNumber": "2",
+     "file": "videos/scene01_shot2.mp4",
+     "onDisk": true,
+     "inBin": true,
+     "durationFrames": 96,
+     "durationSource": "timeline",
+     "startFrame": 120
+    },
+    {
+     "index": 3,
+     "shot": "scene 2 shot 1",
+     "shotNumber": "1",
+     "file": "videos/scene02_shot1.mp4",
+     "onDisk": true,
+     "inBin": true,
+     "durationFrames": 200,
+     "durationSource": "timeline",
+     "startFrame": 216
+    }
+   ],
+   "markers": [
+    {
+     "frame": 0,
+     "color": "Blue",
+     "duration": 1,
+     "name": "shot 1A",
+     "note": "Ada enters the diner.",
+     "shot": "scene 1 shot 1A",
+     "file": "scene01_shot1A.mp4",
+     "outcome": "approved"
+    },
+    {
+     "frame": 120,
+     "color": "Blue",
+     "duration": 1,
+     "name": "shot 2 · PENDING TAKE",
+     "note": "UNAPPROVED TAKE (outcome: pending) — exported on purpose, not a dailies verdict.\nAda and Ben at the counter.",
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "outcome": "pending"
+    },
+    {
+     "frame": 216,
+     "color": "Blue",
+     "duration": 1,
+     "name": "shot 1",
+     "note": "Ben crosses the street.",
+     "shot": "scene 2 shot 1",
+     "file": "scene02_shot1.mp4",
+     "outcome": "approved"
+    }
+   ],
+   "vo": [
+    {
+     "file": "vo/vo01_narrator.mp3",
+     "label": "Narrator",
+     "onDisk": true,
+     "inBin": true,
+     "track": "VO",
+     "mode": "atHead",
+     "targetShot": null,
+     "targetFile": null,
+     "startFrame": 0,
+     "reason": "no placements (board-wide VO)",
+     "placed": true,
+     "trackIndex": 2,
+     "placedAt": 0,
+     "laidAs": "atHead"
+    },
+    {
+     "file": "vo/vo02_scene01-shot2_ada.mp3",
+     "label": "Ada",
+     "onDisk": true,
+     "inBin": true,
+     "track": "VO PINS",
+     "mode": "underShot",
+     "targetShot": "scene 1 shot 2",
+     "targetFile": "videos/scene01_shot2.mp4",
+     "startFrame": 120,
+     "placed": true,
+     "trackIndex": 3,
+     "placedAt": 120,
+     "laidAs": "underShot"
+    },
+    {
+     "file": "vo/vo03_scene02-shot9_ben.mp3",
+     "label": "Ben",
+     "onDisk": true,
+     "inBin": true,
+     "track": "VO",
+     "mode": "atHead",
+     "targetShot": null,
+     "targetFile": null,
+     "startFrame": 0,
+     "reason": "pinned shot has no clip in this package",
+     "placed": true,
+     "trackIndex": 2,
+     "placedAt": 288,
+     "laidAs": "loose"
+    }
+   ],
+   "cueMarkers": [
+    {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "duration": 24,
+     "durationSource": "estimate",
+     "color": "Cyan",
+     "name": "Ada",
+     "note": "Two coffees, please.",
+     "frame": 121,
+     "limit": 216
+    },
+    {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "duration": 24,
+     "durationSource": "estimate",
+     "color": "Green",
+     "name": "Ben",
+     "note": "Make mine black.",
+     "frame": 145,
+     "limit": 216
+    },
+    {
+     "shot": "scene 2 shot 1",
+     "file": "scene02_shot1.mp4",
+     "duration": 48,
+     "durationSource": "estimate",
+     "color": "Green",
+     "name": "Ben",
+     "note": "I never liked this town, Ada.",
+     "frame": 217,
+     "limit": 416
+    }
+   ],
+   "textTaskMarkers": [
+    {
+     "shot": "scene 1 shot 1A",
+     "file": "scene01_shot1A.mp4",
+     "frame": 2,
+     "name": "Text: OPEN ALL NIGHT",
+     "note": "\"OPEN ALL NIGHT\"; shot 1A; lay this as a title over the clip — the generation deliberately did not render it",
+     "limit": 120
+    },
+    {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "frame": 169,
+     "name": "Text: CLOSED",
+     "note": "\"CLOSED\"; shot 2; lay this as a title over the clip — the generation deliberately did not render it",
+     "limit": 216
+    }
+   ],
+   "missing": [],
+   "wouldBuild": true,
+   "cuesEnabled": true,
+   "cuesFile": "dialogue-cues.csv",
+   "textTasksFile": "text-tasks.csv",
+   "sidecarWarnings": []
+  }
+ },
+ "timeline": {
+  "audio1": [
+   [
+    "scene01_shot1A.mp4",
+    86400,
+    120,
+    0
+   ],
+   [
+    "scene01_shot2.mp4",
+    86520,
+    96,
+    0
+   ],
+   [
+    "scene02_shot1.mp4",
+    86616,
+    200,
+    0
+   ]
+  ],
+  "audio2": [
+   [
+    "vo01_narrator.mp3",
+    86400,
+    288,
+    0
+   ],
+   [
+    "vo03_scene02-shot9_ben.mp3",
+    86688,
+    48,
+    0
+   ]
+  ],
+  "audio3": [
+   [
+    "vo02_scene01-shot2_ada.mp3",
+    86520,
+    74,
+    0
+   ]
+  ],
+  "video1": [
+   [
+    "scene01_shot1A.mp4",
+    86400,
+    120,
+    0
+   ],
+   [
+    "scene01_shot2.mp4",
+    86520,
+    96,
+    0
+   ],
+   [
+    "scene02_shot1.mp4",
+    86616,
+    200,
+    0
+   ]
+  ]
+ },
+ "markers": {
+  "0": {
+   "color": "Blue",
+   "name": "shot 1A",
+   "note": "Ada enters the diner.",
+   "duration": 1,
+   "customData": "oside:shot"
+  },
+  "2": {
+   "color": "Cream",
+   "name": "Text: OPEN ALL NIGHT",
+   "note": "\"OPEN ALL NIGHT\"; shot 1A; lay this as a title over the clip — the generation deliberately did not render it",
+   "duration": 1,
+   "customData": "oside:text"
+  },
+  "120": {
+   "color": "Blue",
+   "name": "shot 2 · PENDING TAKE",
+   "note": "UNAPPROVED TAKE (outcome: pending) — exported on purpose, not a dailies verdict.\nAda and Ben at the counter.",
+   "duration": 1,
+   "customData": "oside:shot"
+  },
+  "121": {
+   "color": "Cyan",
+   "name": "Ada",
+   "note": "Two coffees, please.",
+   "duration": 24,
+   "customData": "oside:cue"
+  },
+  "145": {
+   "color": "Green",
+   "name": "Ben",
+   "note": "Make mine black.",
+   "duration": 24,
+   "customData": "oside:cue"
+  },
+  "169": {
+   "color": "Cream",
+   "name": "Text: CLOSED",
+   "note": "\"CLOSED\"; shot 2; lay this as a title over the clip — the generation deliberately did not render it",
+   "duration": 1,
+   "customData": "oside:text"
+  },
+  "216": {
+   "color": "Blue",
+   "name": "shot 1",
+   "note": "Ben crosses the street.",
+   "duration": 1,
+   "customData": "oside:shot"
+  },
+  "217": {
+   "color": "Green",
+   "name": "Ben",
+   "note": "I never liked this town, Ada.",
+   "duration": 48,
+   "customData": "oside:cue"
+  }
+ },
+ "verify": {
+  "ok": true,
+  "overall": "PASS",
+  "clean": true,
+  "checks": [
+   {
+    "check": "videos in bin",
+    "expected": 3,
+    "found": 3,
+    "pass": true,
+    "missing": []
+   },
+   {
+    "check": "audio in bin",
+    "expected": 3,
+    "found": 3,
+    "pass": true,
+    "missing": []
+   },
+   {
+    "check": "V1 clip count",
+    "expected": 3,
+    "found": 3,
+    "pass": true
+   },
+   {
+    "check": "V1 clip order",
+    "expected": [
+     "scene01_shot1A.mp4",
+     "scene01_shot2.mp4",
+     "scene02_shot1.mp4"
+    ],
+    "found": [
+     "scene01_shot1A.mp4",
+     "scene01_shot2.mp4",
+     "scene02_shot1.mp4"
+    ],
+    "pass": true,
+    "firstDivergence": null
+   },
+   {
+    "check": "no stray V1 clips",
+    "expected": [],
+    "found": [],
+    "pass": true
+   },
+   {
+    "check": "VO vo01_narrator.mp3 @ head",
+    "expected": 0,
+    "found": 0,
+    "pass": true,
+    "delta": 0,
+    "track": "A2 VO",
+    "lengthFrames": 288,
+    "rule": "unpinned: present on an audio track (head when free)"
+   },
+   {
+    "check": "VO vo01_narrator.mp3 not on A1",
+    "expected": "a track named VO",
+    "found": "A2 VO",
+    "pass": true,
+    "rule": "narration rides its own track; A1 is the shot clips' embedded audio"
+   },
+   {
+    "check": "VO vo02_scene01-shot2_ada.mp3 @ scene01_shot2.mp4",
+    "expected": 120,
+    "found": 120,
+    "pass": true,
+    "delta": 0,
+    "track": "A3 VO PINS",
+    "lengthFrames": 74,
+    "rule": "pinned: exact frame"
+   },
+   {
+    "check": "VO vo02_scene01-shot2_ada.mp3 not on A1",
+    "expected": "a track named VO",
+    "found": "A3 VO PINS",
+    "pass": true,
+    "rule": "narration rides its own track; A1 is the shot clips' embedded audio"
+   },
+   {
+    "check": "VO vo02_scene01-shot2_ada.mp3 rides a pins lane",
+    "expected": "a track named VO PINS[ n]",
+    "found": "A3 VO PINS",
+    "pass": true,
+    "rule": "pinned takes checkerboard on their own lanes; VO carries the spine"
+   },
+   {
+    "check": "VO vo02_scene01-shot2_ada.mp3 length",
+    "expected": 74,
+    "found": 74,
+    "pass": true,
+    "shortBy": 0,
+    "track": "A3 VO PINS",
+    "fps": 23.976,
+    "rule": "a pinned take on its own frame may not be over 2 frames short"
+   },
+   {
+    "check": "VO vo03_scene02-shot9_ben.mp3 @ head",
+    "expected": 0,
+    "found": 288,
+    "pass": true,
+    "delta": 288,
+    "track": "A2 VO",
+    "lengthFrames": 48,
+    "rule": "unpinned: present on an audio track (head when free)"
+   },
+   {
+    "check": "VO vo03_scene02-shot9_ben.mp3 not on A1",
+    "expected": "a track named VO",
+    "found": "A2 VO",
+    "pass": true,
+    "rule": "narration rides its own track; A1 is the shot clips' embedded audio"
+   },
+   {
+    "check": "shot markers",
+    "expected": 3,
+    "found": 3,
+    "pass": true
+   },
+   {
+    "check": "unapproved takes on V1",
+    "expected": 0,
+    "found": 1,
+    "pass": true,
+    "detail": "advisory — scene 1 shot 2",
+    "advisory": true
+   },
+   {
+    "check": "shot marker positions",
+    "expected": [
+     0,
+     120,
+     216
+    ],
+    "found": [
+     0,
+     120,
+     216
+    ],
+    "pass": true
+   },
+   {
+    "check": "shot markers name their own shot",
+    "expected": {
+     "0": "shot 1A",
+     "120": "shot 2",
+     "216": "shot 1"
+    },
+    "found": {
+     "0": "shot 1A",
+     "120": "shot 2 · PENDING TAKE",
+     "216": "shot 1"
+    },
+    "pass": true,
+    "mismatched": [],
+    "rule": "tagged markers only; untagged pre-0.2 Blue markers are exempt"
+   },
+   {
+    "check": "cue markers",
+    "expected": 3,
+    "found": 3,
+    "pass": true,
+    "skippedByDesign": 0
+   },
+   {
+    "check": "text-task markers",
+    "expected": 2,
+    "found": 2,
+    "pass": true,
+    "skippedByDesign": 0
+   }
+  ],
+  "report": {
+   "videos": {
+    "expected": 3,
+    "found": 3,
+    "missing": []
+   },
+   "audio": {
+    "expected": 3,
+    "found": 3,
+    "missing": []
+   },
+   "timeline": {
+    "name": "EDIT 01",
+    "videoClips": 3,
+    "markers": 8
+   }
+  }
+ },
+ "appendCalls": [
+  [
+   {
+    "bare": "scene01_shot1A.mp4"
+   },
+   {
+    "bare": "scene01_shot2.mp4"
+   },
+   {
+    "bare": "scene02_shot1.mp4"
+   }
+  ],
+  [
+   {
+    "clipInfo": [
+     "endFrame",
+     "mediaType",
+     "recordFrame",
+     "startFrame",
+     "trackIndex"
+    ],
+    "item": "vo01_narrator.mp3",
+    "startFrame": 0,
+    "endFrame": 288,
+    "mediaType": 2,
+    "trackIndex": 2
+   }
+  ],
+  [
+   {
+    "clipInfo": [
+     "endFrame",
+     "mediaType",
+     "recordFrame",
+     "startFrame",
+     "trackIndex"
+    ],
+    "item": "vo02_scene01-shot2_ada.mp3",
+    "startFrame": 0,
+    "endFrame": 74,
+    "mediaType": 2,
+    "trackIndex": 3
+   }
+  ],
+  [
+   {
+    "clipInfo": [
+     "endFrame",
+     "mediaType",
+     "recordFrame",
+     "startFrame",
+     "trackIndex"
+    ],
+    "item": "vo03_scene02-shot9_ben.mp3",
+    "startFrame": 0,
+    "endFrame": 48,
+    "mediaType": 2,
+    "trackIndex": 2
+   }
+  ],
+  [
+   {
+    "clipInfo": [
+     "endFrame",
+     "mediaType",
+     "recordFrame",
+     "startFrame",
+     "trackIndex"
+    ],
+    "item": "vo03_scene02-shot9_ben.mp3",
+    "startFrame": 0,
+    "endFrame": 48,
+    "mediaType": 2,
+    "trackIndex": 2
+   }
+  ]
+ ]
+}

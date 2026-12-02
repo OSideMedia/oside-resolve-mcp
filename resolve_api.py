@@ -270,6 +270,12 @@ def build_timeline(project, media_pool, name: str, video_items: list, markers: l
 
     markers: [{"name": str, "note": str}] aligned with video_items.
     Returns the timeline. Never touches existing timelines.
+
+    video_items: MediaPoolItems, or (0.9.0) for a shot carrying a portion a
+    clip-info dict {"mediaPoolItem", "startFrame", "endFrame"} in the item's
+    own frames, endFrame exclusive. A list with no dict is appended exactly as
+    before 0.9.0, in ONE bare call — a package without portions builds as it
+    always did.
     """
     existing = [
         project.GetTimelineByIndex(i + 1).GetName() for i in range(project.GetTimelineCount())
@@ -302,8 +308,11 @@ def build_timeline(project, media_pool, name: str, video_items: list, markers: l
             )
         timeline = current
     if video_items:
-        if not media_pool.AppendToTimeline(video_items):
-            raise ResolveError("AppendToTimeline failed for the video clips.")
+        if not any(isinstance(it, dict) for it in video_items):
+            if not media_pool.AppendToTimeline(video_items):
+                raise ResolveError("AppendToTimeline failed for the video clips.")
+        else:
+            append_in_order(media_pool, video_items)
     # markers ride the timeline start of each appended clip. Tagged through
     # customData so verify_import can tell a shot marker from a cue marker by
     # something firmer than its colour.
@@ -328,6 +337,53 @@ def build_timeline(project, media_pool, name: str, video_items: list, markers: l
         add_marker_once(timeline, occupied, frame, SHOT_MARKER_COLOR, marker["name"],
                         marker.get("note", ""), 1, SHOT_TAG)
     return timeline
+
+
+def append_in_order(media_pool, video_items: list) -> None:
+    """Shot order with portions (0.9.0): each run of whole clips goes as ONE
+    bare list, as before, and each portion shot as its own clip-info append.
+
+    The clip-info carries the trim and NOTHING ELSE. No `mediaType`: 1 would
+    leave A1 empty (measured 2026-08-25) and the clip's own sound must be
+    trimmed WITH its picture (the owner's ruling 6; the decided A1 contract).
+    No `recordFrame` / `trackIndex`: the vendor stubs make both optional and
+    AppendToTimeline appends at the end, which is where shot order wants it —
+    and a recordFrame aimed at a frame the clip's own audio holds is the
+    place-nothing mode of anti-pattern 2. UNMEASURED on a live Resolve as of
+    0.9.0: that the trimmed clip lands at the V1 tail and its sound is trimmed
+    with it. The gate reads both back (`V1 clips follow each other`, `A1 trim`).
+
+    The clip-info append's answer is NOT trusted (anti-pattern 2); the caller
+    reconciles the clip count off the track before any marker is written."""
+    run: list = []
+    for it in list(video_items) + [None]:
+        if it is not None and not isinstance(it, dict):
+            run.append(it)
+            continue
+        if run:
+            if not media_pool.AppendToTimeline(run):
+                raise ResolveError("AppendToTimeline failed for the video clips.")
+            run = []
+        if it is not None:
+            media_pool.AppendToTimeline([it])  # return value NOT trusted
+
+
+def clip_fps(item) -> float | None:
+    """A media-pool item's own rate, None when Resolve will not say."""
+    fps = _item_fps(item, 0.0)
+    return fps if fps > 0 else None
+
+
+def clip_has_audio(item) -> bool | None:
+    """Does the clip carry its own sound? From the pool's `Type` ("Video +
+    Audio", "Video", "Audio"); None when it will not say."""
+    try:
+        kind = item.GetClipProperty("Type")
+    except (AttributeError, TypeError):
+        return None
+    if not isinstance(kind, str) or not kind:
+        return None
+    return "audio" in kind.lower()
 
 
 def add_range_markers(timeline, rows: list[dict]) -> dict:
@@ -564,20 +620,31 @@ def timeline_by_name(project, name: str | None):
     return None
 
 
-def track_items(timeline, track_type: str, index: int, start: int | None = None) -> list[dict]:
-    """The items on one track as plain data, timeline-relative frames."""
+def track_items(timeline, track_type: str, index: int, start: int | None = None,
+                left_offset: bool = False) -> list[dict]:
+    """The items on one track as plain data, timeline-relative frames.
+
+    `left_offset` (0.9.0) adds each item's `leftOffset` — timeline frames of
+    source before its in point, what proves a portion's TRIM landed and not
+    just its clip. Unreadable is None, and None never passes a trim row."""
     if start is None:
         start = int(timeline.GetStartFrame())
     out = []
     for it in timeline.GetItemListInTrack(track_type, index) or []:
         try:
-            out.append({
+            row = {
                 "name": it.GetName(),
                 "start": int(it.GetStart()) - start,
                 "duration": int(it.GetDuration()),
-            })
+            }
         except (AttributeError, TypeError, ValueError):
             continue
+        if left_offset:
+            try:
+                row["leftOffset"] = int(round(float(it.GetLeftOffset())))
+            except (AttributeError, TypeError, ValueError):
+                row["leftOffset"] = None
+        out.append(row)
     return out
 
 
@@ -607,10 +674,11 @@ def observe_timeline(timeline) -> dict:
         audio_tracks.append({
             "index": idx,
             "name": track_name(timeline, "audio", idx) or f"A{idx}",
-            "items": track_items(timeline, "audio", idx, start),
+            "items": track_items(timeline, "audio", idx, start, left_offset=True),
         })
     if not audio_tracks:
-        audio_tracks = [{"index": 1, "name": "A1", "items": track_items(timeline, "audio", 1, start)}]
+        audio_tracks = [{"index": 1, "name": "A1",
+                         "items": track_items(timeline, "audio", 1, start, left_offset=True)}]
 
     markers = {}
     for frame, m in (timeline.GetMarkers() or {}).items():
@@ -623,7 +691,7 @@ def observe_timeline(timeline) -> dict:
         }
     return {
         "name": timeline.GetName(),
-        "v1": track_items(timeline, "video", 1, start),
+        "v1": track_items(timeline, "video", 1, start, left_offset=True),
         "a1": audio_tracks[0]["items"],
         "audioTracks": audio_tracks,
         "markers": markers,

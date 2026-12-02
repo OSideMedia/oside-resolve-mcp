@@ -1,6 +1,47 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-01
+
+### Added — selected portions and provisional footage (OSIDE Package 5, part R)
+
+The reader half of OSIDE Package 5, built to the owner's six rulings of 2026-12-01. A
+board can play a chosen part of a take, and stand-in footage can carry a shot; until
+now both reached Resolve as the whole clip, unmarked, and the gate passed it. The
+exporter half (OSIDE) lands after this reader is verified.
+
+- **`oside-davinci/v1.1` is read alongside v1.** A v1.1 package is what the studio
+  writes when any video carries a portion or provisional footage; 0.8.3 refuses it with
+  its existing `Not an oside-davinci/v1 manifest`, on purpose — that refusal is what
+  stops an old reader laying the whole clip. An unknown format now reads
+  `Not an oside-davinci/v1 or v1.1 manifest`. `capabilities` gains
+  `manifests: ["oside-davinci/v1", "oside-davinci/v1.1"]`; `manifest` stays the v1 name.
+- **`portion: {start, end}`** (seconds on the original clip, v1.1 only) is laid as a
+  trim. Start rounds UP and the exclusive end rounds DOWN to the clip's own frames at
+  its own rate, read off the media pool, so a frame only partly inside the portion is
+  never laid. The shot goes in as clip-info `AppendToTimeline` with `startFrame` /
+  `endFrame` and nothing else (no `mediaType`, so the clip's own sound comes with it;
+  no `recordFrame`, so it lands at the end of V1 in shot order). Every other shot goes
+  in as the bare item, as before. A shape that is wrong, a negative start, an end not
+  after its start, a portion in a v1 package, a portion on provisional footage, a
+  portion with no whole frame and one that ends past its clip are each refused with a
+  README sentence — the last two before any timeline is made, dry run included.
+- **Provisional footage is marked** (`provisional: "approved" | "unreviewed"`, in v1
+  packages too): the Blue shot marker keeps its colour, tag and shot, and its name and
+  note say `PROVISIONAL — APPROVED` or `PROVISIONAL — UNREVIEWED`; the outcome stays.
+  `marker_names_shot` accepts a superset of what it accepted, proven against 0.8.3's
+  own function on a corpus.
+- **The gate reads the trim back.** `track_items` reads each item's left offset, and a
+  package with portions gets `V1 trim <clip>` (in point and length, ±1 frame),
+  `A1 trim <clip>` (the clip's own sound trimmed with its picture),
+  `V1 clips follow each other` (no gap, no overlap, no drift that adds up),
+  `provisional footage marked`, and the advisory `cues inside their trimmed shot`,
+  which names each cue that now runs past its shot. Cues and narration are never
+  moved, retimed or dropped to fit a portion.
+- **`pipeline.py --features`** prints the capability block and exits 0, touching no
+  manifest, Resolve or project: the studio's pre-build check. `FEATURES` gains
+  `portions` and `provisional_mark`.
+
+### Docs (since 0.8.3)
 
 - README: four diagrams, each beside the claim it shows: how a package becomes
   a checked project, what lands on the timeline (markers and pinned takes on
@@ -9,6 +50,22 @@
 - README: the overview and the guardrails now cover the second recipe
   (`place_sfx`), which they had left out since 0.7.0. The self-test section names
   the 21.1 tail mode the fake reproduces, and the `place_sfx` mutation harness.
+
+### Unchanged on purpose
+
+- **A v1 package builds as 0.8.3 built it.** `tests/fixtures/golden/v1-fixture-0.8.3.json`
+  was written by 0.8.3's code and fakes: both dry-run plans, the build report, every
+  track item with its trim, every marker, the gate table and every `AppendToTimeline`
+  call. The suite requires the same bytes.
+
+### Not yet measured
+
+- That Resolve lays a clip-info append with no `recordFrame` at the V1 tail, and trims
+  the clip's own sound on A1 with the picture (ruling 6). The fake assumes both; the
+  `V1 clips follow each other` and `A1 trim` rows read them back on a real build. The
+  FLOWTEST check measures them.
+- How a TRIMMED clip at another rate conforms (24 fps on 23.976): the expectation
+  floors by duration like `sfx.expected_lay`, measured only for audio, inside ±1 frame.
 
 ## 0.8.3 — 2026-10-31
 

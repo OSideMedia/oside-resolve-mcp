@@ -318,6 +318,9 @@ class FakeMediaPool:
         # is a file Resolve cannot open, and imports nothing
         self._disk = dict(disk or {})
         self.imports = []
+        # every AppendToTimeline call, as sent — the 0.9.0 byte-identity row
+        # reads which SHAPE a v1 build used (one bare list) [Package 5]
+        self.appends = []
 
     def GetRootFolder(self):
         return self._root
@@ -357,14 +360,29 @@ class FakeMediaPool:
         return tl
 
     def AppendToTimeline(self, items):
+        """Clip-info per the vendor stub (AppendClipInfo, DaVinciResolveScript.pyi
+        on 21.1.1): `startFrame`, `endFrame`, `mediaType`, `trackIndex` and
+        `recordFrame` are ALL optional. Without `recordFrame` the clip lands at
+        its track's tail ("Appends … in the current timeline").
+
+        A VIDEO clip-info with no `mediaType` and a clip that carries sound
+        also lays that sound on A1, trimmed exactly like the picture. That is
+        the owner's ruling 6 as an ASSUMPTION about Resolve, NOT a measurement
+        (2026-12-01): the FLOWTEST check measures it. If Resolve disagrees, the
+        fake is wrong (anti-pattern 11) and the gate's `A1 trim` row is what
+        catches it on a real build."""
         tl = self._project.GetCurrentTimeline()
+        self.appends.append(list(items))
         out = []
         for it in items:
             if isinstance(it, dict):
                 clip = it["mediaPoolItem"]
                 kind = "audio" if it.get("mediaType") == 2 else "video"
                 track = (kind, int(it.get("trackIndex") or 1))
-                start = it["recordFrame"]
+                start = it.get("recordFrame")
+                if start is None:
+                    start = max((x.GetStart() + x.GetDuration() for x in tl._tracks.get(track, [])),
+                                default=tl.GetStartFrame())
                 left = 0
                 if "endFrame" in it:
                     left = it.get("startFrame", 0)
@@ -392,6 +410,10 @@ class FakeMediaPool:
                 item = FakeItem(clip.GetName(), start, length, left, clip)
                 lane.append(item)
                 out.append(item)
+                if (kind == "video" and "mediaType" not in it
+                        and clip.GetClipProperty("Type") == "Video + Audio"):
+                    tl._tracks[("audio", 1)].append(FakeItem(clip.GetName(), start, length, left, clip,
+                                                             embedded=True))
             else:
                 # a plain append lands at the tail of the track its media type owns
                 audio_only = it.GetClipProperty("Type") == "Audio"
@@ -848,8 +870,11 @@ def test_observe_timeline_and_range_markers_with_fakes():
     tl.AddMarker(0, "Blue", "shot 1", "", 1, rapi.SHOT_TAG)
     tl.AddMarker(50, "Blue", "shot 2", "", 1, rapi.SHOT_TAG)
     obs = rapi.observe_timeline(tl)
-    assert obs["v1"] == [{"name": "a.mp4", "start": 0, "duration": 50}, {"name": "b.mp4", "start": 50, "duration": 30}]
-    assert obs["a1"] == [{"name": "vo.mp3", "start": 50, "duration": 20}]
+    # 0.9.0: every item now carries its left offset (a portion's trim is read
+    # back from it); FakeItem's default is 0, an untrimmed clip
+    assert obs["v1"] == [{"name": "a.mp4", "start": 0, "duration": 50, "leftOffset": 0},
+                         {"name": "b.mp4", "start": 50, "duration": 30, "leftOffset": 0}]
+    assert obs["a1"] == [{"name": "vo.mp3", "start": 50, "duration": 20, "leftOffset": 0}]
     assert obs["markers"][0]["customData"] == rapi.SHOT_TAG
     # cue markers: one collides with the shot-2 marker at 50 → nudged forward;
     # one has no frame → reported skipped, never dropped silently
@@ -900,10 +925,11 @@ def test_tool_annotations_prompt_and_capabilities():
     assert body.index("dry_run=True") < body.index("create_project(kind, name)")
     caps = server.capabilities()
     assert caps["manifest"] == "oside-davinci/v1"
+    assert caps["manifests"] == ["oside-davinci/v1", "oside-davinci/v1.1"]
     assert caps["features"] == ["placements", "cues", "dry_run", "verify_v2", "vo_track",
                                 "look", "text_tasks", "verify_v3", "post_save", "cdl_envelope",
                                 "cdl_readback", "verify_json", "vo_lanes", "sfx_plan", "snapshot_stamp",
-                                "sfx_plan_project"]
+                                "sfx_plan_project", "portions", "provisional_mark"]
     assert caps["sfxPlan"] == "oside-sfx-plan/v1"
     assert caps["version"] == server._version() and caps["version"] != "0.0.0"
     # resolve_status hands the block back even when Resolve is unreachable
@@ -4605,6 +4631,490 @@ def test_snapshot_timeline_writes_a_new_file_and_never_overwrites():
     finally:
         rapi.snapshot_otio = real
         w.restore()
+
+
+# ---------------------------------------------------------------------------
+# 0.9.0 — selected portions and provisional footage (OSIDE Package 5)
+#
+# The owner's six rulings (Package 5 brief, 2026-12-01) are the contract:
+# a portion is {start, end} seconds on the original clip; start rounds UP and
+# the exclusive end DOWN to item frames at the clip's own rate; an interval
+# with no whole frame is refused; the gate reads trim, placement and order
+# back with ±1 frame and no drift that accumulates; provisional footage keeps
+# Blue and its identity and says PROVISIONAL — APPROVED / UNREVIEWED; a v1
+# package builds exactly as 0.8.3 built it.
+# ---------------------------------------------------------------------------
+
+GOLDEN_V1 = os.path.join(HERE, "fixtures", "golden", "v1-fixture-0.8.3.json")
+
+
+def _v1_1_package(more=None):
+    """The fixture as a v1.1 package: shot 1A approved PROVISIONAL, shot 2 a
+    PORTION (1.01–3.0 s: item frames 25..72 at 24 fps), scene 2 shot 1
+    unreviewed PROVISIONAL with a pending outcome. (manifest_path, tmpdir)."""
+    def mutate(m):
+        m["format"] = "oside-davinci/v1.1"
+        m["videos"][0]["provisional"] = "approved"
+        m["videos"][1]["portion"] = {"start": 1.01, "end": 3.0}
+        m["videos"][2]["provisional"] = "unreviewed"
+        m["videos"][2]["outcome"] = "pending"
+        if more:
+            more(m)
+    return _mutated_package(mutate)
+
+
+def _v1_scenario(manifest_path) -> str:
+    """The v1 fixture through the dry runs, a fake-Resolve build and the gate —
+    the same document tests/fixtures/golden/v1-fixture-0.8.3.json holds, which
+    was written by 0.8.3's code (44d2f00) and 0.8.3's own fakes."""
+    out = {"dryOffline": server.build_timeline(manifest_path, "EDIT 01", dry_run=True)}
+    project, restore = _fake_resolve(manifest_path=manifest_path)
+    try:
+        out["dryConnected"] = server.build_timeline(manifest_path, "EDIT 01", dry_run=True)
+        out["build"] = server.build_timeline(manifest_path, "EDIT 01")
+        tl = project.GetCurrentTimeline()
+        out["timeline"] = {f"{k[0]}{k[1]}": [(x.GetName(), x.GetStart(), x.GetDuration(), x._left) for x in v]
+                           for k, v in sorted(tl._tracks.items())}
+        out["markers"] = {str(k): v for k, v in sorted(tl.GetMarkers().items())}
+        ver = server.verify_import(manifest_path, "EDIT 01")
+        out["verify"] = {k: ver[k] for k in ("ok", "overall", "clean", "checks", "report")}
+        out["appendCalls"] = [
+            [{"clipInfo": sorted(k for k in it if k != "mediaPoolItem"), "item": it["mediaPoolItem"].GetName(),
+              **{k: it[k] for k in ("startFrame", "endFrame", "mediaType", "trackIndex") if k in it}}
+             if isinstance(it, dict) else {"bare": it.GetName()} for it in call]
+            for call in project.GetMediaPool().appends]
+    finally:
+        restore()
+    return json.dumps(out, indent=1, ensure_ascii=False) + "\n"
+
+
+def test_a_v1_package_builds_byte_identically_to_0_8_3():
+    """The owner: "a v1 package builds identically". The whole v1 run — both
+    dry-run plans, the build's report, every track item with its trim, every
+    marker, the gate's table and EVERY AppendToTimeline call — must be the
+    document 0.8.3 produced, byte for byte. The golden was written by running
+    this scenario on 44d2f00's code with 44d2f00's fakes; a v1 build that
+    reached the clip-info path, or a plan that grew a key, turns this red."""
+    path, tmp = _mutated_package(lambda m: None)
+    try:
+        got = _v1_scenario(path)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    with open(GOLDEN_V1, encoding="utf-8") as f:
+        want = f.read()
+    assert got == want, next((f"line {i}: 0.8.3 {a!r} / now {b!r}"
+                              for i, (a, b) in enumerate(zip(want.splitlines(), got.splitlines()), 1) if a != b),
+                             f"lengths differ: {len(want)} / {len(got)}")
+    # the shape that matters most, said outright: ONE bare append for the clips
+    calls = json.loads(got)["appendCalls"]
+    assert calls[0] == [{"bare": "scene01_shot1A.mp4"}, {"bare": "scene01_shot2.mp4"},
+                        {"bare": "scene02_shot1.mp4"}], calls[0]
+
+
+def test_v1_1_loads_and_any_other_format_is_still_refused():
+    """Ruling 4: the reader reads v1 and v1.1. RED on 0.8.3 (44d2f00), the
+    old-reader protection itself: `Not an oside-davinci/v1 manifest`. A format
+    this reader does not know keeps that refusal's head, with a README row."""
+    path, tmp = _v1_1_package()
+    try:
+        manifest, _ = server._load_manifest(path)
+        assert manifest["format"] == "oside-davinci/v1.1"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    for fmt in ("oside-davinci/v2", "oside-davinci/v1.2", "oside-davinci/v1.10", None):
+        msg = _refusal(lambda m, fmt=fmt: m.__setitem__("format", fmt))
+        assert msg.startswith("Not an oside-davinci/v1 or v1.1 manifest"), (fmt, msg)
+    assert _readme_has("Not an oside-davinci/v1 or v1.1 manifest")
+
+
+def test_a_portion_rounds_its_start_up_and_its_end_down():
+    """Ruling 1, at 23.976, 24, 25 and 29.97: start UP, exclusive end DOWN, at
+    the clip's own rate — so a frame only partly inside the portion is never
+    laid. Counterexample: flooring both (the sfx precedent) or rounding gives
+    different frames on these rows, and the test says which."""
+    rows = [
+        # (start s, end s, item fps, want)
+        (1.01, 3.0, 24.0, (25, 72)),
+        (1.0, 2.0, 24.0, (24, 48)),          # exact boundaries stay put
+        (0.99, 2.03, 24.0, (24, 48)),        # 23.76 → 24 up; 48.72 → 48 down
+        (1.0, 2.0, 23.976, (24, 47)),        # 23.976 → 24 up; 47.952 → 47 down
+        (0.5, 1.03, 25.0, (13, 25)),         # 12.5 → 13; 25.75 → 25
+        (10 / 29.97, 20 / 29.97, 29.97, (10, 20)),   # float noise is not a frame
+        (0.0, 124 / 60, 60.0, (0, 124)),
+    ]
+    for start, end, fps, want in rows:
+        got = handoff.portion_item_frames(start, end, fps)
+        assert got == want, (start, end, fps, got, want)
+    import math
+    naive = [(int(math.floor(s * f)), int(math.floor(e * f))) for s, e, f, _ in rows]
+    rounded = [(round(s * f), round(e * f)) for s, e, f, _ in rows]
+    assert naive != [w for *_, w in rows] and rounded != [w for *_, w in rows]
+
+    # …and the build sends those frames: shot 2 goes as clip-info 25..72, the
+    # two whole shots as bare items in their own runs, in shot order
+    path, tmp = _v1_1_package()
+    project, restore = _fake_resolve(manifest_path=path)
+    try:
+        real = server.build_timeline(path, "EDIT 01")
+        assert real["ok"], real
+        calls = project.GetMediaPool().appends[:3]
+        assert [c[0].GetName() if not isinstance(c[0], dict) else c[0] for c in calls][0] == "scene01_shot1A.mp4"
+        info = calls[1][0]
+        assert isinstance(info, dict) and len(calls[1]) == 1, calls[1]
+        assert {k: v for k, v in info.items() if k != "mediaPoolItem"} == {"startFrame": 25, "endFrame": 72}, info
+        assert "mediaType" not in info and "recordFrame" not in info and "trackIndex" not in info
+        assert [c.GetName() for c in calls[2]] == ["scene02_shot1.mp4"]
+    finally:
+        restore()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_a_portion_with_no_whole_frame_or_past_its_clip_is_refused_before_anything_is_built():
+    """Ruling 1: an interval with no whole frame is refused with a sentence —
+    in the dry run and the build alike, before a timeline exists. So is a
+    portion that ends past its clip. Offline, where the clip's rate is only an
+    estimate, the row WARNS and nothing is refused on a guess."""
+    cases = [
+        ({"start": 1.01, "end": 1.03}, "manifest.videos[1].portion 1.01–1.03 s holds no whole frame of scene01_shot2.mp4 at its 24 fps"),
+        # end == start once rounded (24 and 24): the boundary case of "no whole frame"
+        ({"start": 1.0, "end": 1.02}, "manifest.videos[1].portion 1–1.02 s holds no whole frame of scene01_shot2.mp4 at its 24 fps"),
+        ({"start": 1.0, "end": 5.0}, "manifest.videos[1].portion ends at 5 s, past the end of scene01_shot2.mp4 (96 frames at 24 fps)"),
+    ]
+    for portion, want in cases:
+        path, tmp = _v1_1_package(lambda m, p=portion: m["videos"][1].__setitem__("portion", p))
+        project, restore = _fake_resolve(manifest_path=path)
+        try:
+            for dry in (True, False):
+                r = server.build_timeline(path, "EDIT 01", dry_run=dry)
+                assert not r["ok"] and want in r["error"], (dry, r.get("error"))
+            assert project.GetTimelineCount() == 0 and project.GetMediaPool().appends == []
+        finally:
+            restore()
+        try:
+            # offline: the rate is an estimate and the clip's length unknown
+            # (0-byte fixture media) — never refused on a guess. The empty
+            # interval still WARNS; a past-the-end one cannot be seen at all.
+            off = server.build_timeline(path, "EDIT 01", dry_run=True)
+            row = off["plan"]["portions"][0]
+            assert off["ok"] and row["itemFpsSource"].startswith("estimate") and "problem" not in row, off
+            assert ("warning" in row) == ("no whole frame" in want), row
+            assert row["itemFrames"] is None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    for head in ("portion … holds no whole frame", "portion ends at … past the end of"):
+        assert _readme_has(head), head
+
+
+def test_a_malformed_portion_or_provisional_is_refused_with_a_readme_sentence():
+    """The loader's half of the contract: shape, start >= 0, end > start, v1.1
+    only, never on provisional footage (ruling 3), and `provisional` one of
+    the studio's two words. Each sentence has a README row."""
+    def v11(f):
+        return lambda m: (m.__setitem__("format", "oside-davinci/v1.1"), f(m))
+    shot = lambda m: m["videos"][1]  # noqa: E731
+    cases = [
+        ("portion as string", v11(lambda m: shot(m).__setitem__("portion", "1-3")),
+         "manifest.videos[1].portion must be an object with numeric `start` and `end`"),
+        ("start as string", v11(lambda m: shot(m).__setitem__("portion", {"start": "1", "end": 3})),
+         "manifest.videos[1].portion must be an object with numeric `start` and `end`"),
+        ("start as bool", v11(lambda m: shot(m).__setitem__("portion", {"start": True, "end": 3})),
+         "manifest.videos[1].portion must be an object with numeric `start` and `end`"),
+        ("end missing", v11(lambda m: shot(m).__setitem__("portion", {"start": 1})),
+         "manifest.videos[1].portion must be an object with numeric `start` and `end`"),
+        ("end NaN", v11(lambda m: shot(m).__setitem__("portion", {"start": 1, "end": float("nan")})),
+         "manifest.videos[1].portion must be an object with numeric `start` and `end`"),
+        ("negative start", v11(lambda m: shot(m).__setitem__("portion", {"start": -0.5, "end": 3})),
+         "manifest.videos[1].portion.start must be 0 or more seconds"),
+        ("end == start", v11(lambda m: shot(m).__setitem__("portion", {"start": 2, "end": 2})),
+         "manifest.videos[1].portion.end must be after its start"),
+        ("end < start", v11(lambda m: shot(m).__setitem__("portion", {"start": 3, "end": 1})),
+         "manifest.videos[1].portion.end must be after its start"),
+        ("portion in a v1 package", lambda m: shot(m).__setitem__("portion", {"start": 1, "end": 3}),
+         "manifest.videos[1].portion needs format oside-davinci/v1.1"),
+        ("portion on provisional", v11(lambda m: shot(m).update(portion={"start": 1, "end": 3}, provisional="approved")),
+         "manifest.videos[1].portion is on provisional footage"),
+        ("provisional unknown word", lambda m: shot(m).__setitem__("provisional", "maybe"),
+         "manifest.videos[1].provisional must be 'approved', 'unreviewed' or absent"),
+        ("provisional as number", lambda m: shot(m).__setitem__("provisional", 1),
+         "manifest.videos[1].provisional must be 'approved', 'unreviewed' or absent"),
+    ]
+    for label, mutate, expect in cases:
+        msg = _refusal(mutate)
+        assert expect in msg, f"{label}: {msg!r}"
+        head = re.sub(r"\[\d+\]", "[i]", expect.split(" '")[0])
+        assert _readme_has(head), f"{label}: README's error table has no row for {head!r}"
+    # the counterexample: what the studio writes still loads, a v1 package
+    # with provisional footage included (historical packages carry it)
+    for ok in (lambda m: shot(m).__setitem__("provisional", "approved"),
+               lambda m: shot(m).__setitem__("provisional", "unreviewed"),
+               v11(lambda m: shot(m).__setitem__("portion", {"start": 0, "end": 0.5})),
+               v11(lambda m: shot(m).__setitem__("portion", None))):
+        path, tmp = _mutated_package(ok)
+        try:
+            server._load_manifest(path)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _old_marker_names_shot(name, base):
+    """marker_names_shot exactly as 0.8.3 shipped it (44d2f00 handoff.py:303)."""
+    name = name or ""
+    return name == base or re.fullmatch(re.escape(base) + r"\s·\s[^·]+ TAKE", name) is not None
+
+
+def test_provisional_footage_is_marked_approved_or_unreviewed_and_read_back():
+    """Ruling 2: Blue and the tag stay, the marker NAME and the head of its
+    NOTE say PROVISIONAL — APPROVED or PROVISIONAL — UNREVIEWED, and the
+    outcome already there stays. Historical v1 packages are marked too
+    (ruling 4). The gate reads the label back off the timeline, and fails a
+    provisional shot whose marker does not say it — or says the wrong kind."""
+    sw = "shot"
+    approved = handoff.shot_marker_name(sw, {"shotNumber": "1A", "outcome": "approved", "provisional": "approved"})
+    unrev = handoff.shot_marker_name(sw, {"shotNumber": "1", "outcome": "pending", "provisional": "unreviewed"})
+    assert approved == "shot 1A · PROVISIONAL — APPROVED", approved
+    assert unrev == "shot 1 · PENDING TAKE · PROVISIONAL — UNREVIEWED", unrev
+    assert handoff.marker_names_shot(approved, "shot 1A") and handoff.marker_names_shot(unrev, "shot 1")
+    assert not handoff.marker_names_shot(unrev, "shot 1A")
+
+    # marker_names_shot keeps accepting EVERY name 0.8.3 accepted: a corpus
+    # run through both, 0.8.3's own function as the reference
+    bases = ["shot 2", "shot 2 · alt", "block 1A", "shot 2 · RE TAKE"]
+    tails = ["", " · PENDING TAKE", " · NEEDS WORK TAKE", " · take 2 TAKE", " · PENDING TAKE · x TAKE",
+             " · PROVISIONAL — APPROVED", " · PENDING TAKE · PROVISIONAL — UNREVIEWED", "x", " · ", " TAKE",
+             " · PROVISIONAL — APPROVED TAKE", " · alt · PENDING TAKE"]
+    corpus = [b + t for b in bases for t in tails] + ["", "shot 1", "shot 22"]
+    kept = [(n, b) for n in corpus for b in bases if _old_marker_names_shot(n, b)]
+    assert kept and all(handoff.marker_names_shot(n, b) for n, b in kept), \
+        [(n, b) for n, b in kept if not handoff.marker_names_shot(n, b)]
+
+    for fmt in ("oside-davinci/v1", "oside-davinci/v1.1"):
+        def more(m, fmt=fmt):
+            m["format"] = fmt
+            m["videos"][1].pop("portion", None)
+        path, tmp = _v1_1_package(more)
+        project, restore = _fake_resolve(manifest_path=path)
+        try:
+            real = server.build_timeline(path, "EDIT 01")
+            assert real["ok"], real
+            marks = project.GetCurrentTimeline().GetMarkers()
+            assert marks[0]["name"] == "shot 1A · PROVISIONAL — APPROVED" and marks[0]["color"] == "Blue"
+            assert marks[0]["customData"] == rapi.SHOT_TAG
+            assert marks[0]["note"].startswith("PROVISIONAL — APPROVED — "), marks[0]["note"]
+            assert marks[0]["note"].endswith("Ada enters the diner."), marks[0]["note"]
+            assert marks[216]["name"] == "shot 1 · PENDING TAKE · PROVISIONAL — UNREVIEWED"
+            n3 = marks[216]["note"].splitlines()
+            assert n3[0].startswith("PROVISIONAL — UNREVIEWED — ") and n3[1].startswith("UNAPPROVED TAKE (outcome: pending)"), n3
+            assert marks[120]["name"] == "shot 2 · PENDING TAKE" and "PROVISIONAL" not in marks[120]["note"]
+            ver = server.verify_import(path, "EDIT 01")
+            row = {c["check"]: c for c in ver["checks"]}["provisional footage marked"]
+            assert ver["overall"] == "PASS" and row["pass"], [c for c in ver["checks"] if not c["pass"]]
+            assert row["detail"] == ("scene 1 shot 1A (PROVISIONAL — APPROVED), "
+                                     "scene 2 shot 1 (PROVISIONAL — UNREVIEWED)"), row["detail"]
+            # a marker that lost the label, and one that names the wrong kind
+            tl = project.GetCurrentTimeline()
+            keep = dict(tl._markers[0])
+            tl._markers[0]["name"] = "shot 1A"
+            bad = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}["provisional footage marked"]
+            assert not bad["pass"] and "scene 1 shot 1A" in bad["mismatched"][0], bad
+            tl._markers[0] = {**keep, "name": "shot 1A · PROVISIONAL — UNREVIEWED"}
+            bad = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}["provisional footage marked"]
+            assert not bad["pass"], bad
+        finally:
+            restore()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_a_portion_is_laid_trimmed_with_its_sound_and_read_back_by_the_gate():
+    """The whole v1.1 run on the fake: the portion lays item frames 25..72 on
+    V1 AND on A1 (its own sound, ruling 6 — modelled, measured only in the
+    FLOWTEST check), the clips follow each other, and the gate PASSES.
+
+    Then the 0.8.3 failure this exists to prevent: the same shot LAID WHOLE.
+    The trim row must go red — before 0.9.0 no row looked at a clip's trim,
+    and the whole clip passed."""
+    path, tmp = _v1_1_package()
+    project, restore = _fake_resolve(manifest_path=path)
+    try:
+        dry = server.build_timeline(path, "EDIT 01", dry_run=True)
+        p = dry["plan"]["portions"][0]
+        assert (p["startFrame"], p["endFrame"], p["itemFps"], p["itemFpsSource"]) == (25, 72, 24.0, "resolve"), p
+        # 24 on 23.976 conforms by duration: 47 item frames plan 46 timeline frames
+        assert (p["length"], p["leftOffset"], p["tolerance"]) == (46, 24, 1), p
+        assert [c["startFrame"] for c in dry["plan"]["clips"]] == [0, 120, 166]
+        real = server.build_timeline(path, "EDIT 01")
+        assert real["ok"], real
+        tl = project.GetCurrentTimeline()
+        v1 = [(x.GetName(), x.GetStart() - 86400, x.GetDuration(), x._left) for x in tl.GetItemListInTrack("video", 1)]
+        assert v1 == [("scene01_shot1A.mp4", 0, 120, 0), ("scene01_shot2.mp4", 120, 47, 25),
+                      ("scene02_shot1.mp4", 167, 200, 0)], v1
+        a1 = [(x.GetName(), x.GetStart() - 86400, x.GetDuration(), x._left) for x in tl.GetItemListInTrack("audio", 1)]
+        assert a1 == v1, a1
+        ver = server.verify_import(path, "EDIT 01")
+        rows = {c["check"]: c for c in ver["checks"]}
+        assert ver["overall"] == "PASS", [c for c in ver["checks"] if not c["pass"]]
+        trim = rows["V1 trim scene01_shot2.mp4"]
+        assert trim["pass"] and trim["expected"] == {"leftOffset": 24, "length": 46}, trim
+        assert trim["found"] == {"leftOffset": 25, "length": 47} and (trim["startFrame"], trim["endFrame"]) == (25, 72)
+        assert rows["A1 trim scene01_shot2.mp4"]["pass"] and rows["V1 clips follow each other"]["pass"]
+        # the pinned VO and every marker sit on the TRIMMED layout
+        assert {f for f, m in tl.GetMarkers().items() if m["customData"] == rapi.SHOT_TAG} == {0, 120, 167}
+
+        # LAID WHOLE — what 0.8.3 does with this package's portion
+        sh2, sh3 = tl.GetItemListInTrack("video", 1)[1:]
+        sh2._left, sh2._d, sh3._s = 0, 96, sh3._s + 49
+        whole = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
+        assert not whole["V1 trim scene01_shot2.mp4"]["pass"], whole["V1 trim scene01_shot2.mp4"]
+        assert whole["V1 trim scene01_shot2.mp4"]["found"] == {"leftOffset": 0, "length": 96}
+        sh2._left, sh2._d, sh3._s = 25, 47, sh3._s - 49
+
+        # its SOUND laid whole under a trimmed picture: ruling 6 broken
+        snd = tl.GetItemListInTrack("audio", 1)[1]
+        snd._left, snd._d = 0, 96
+        out = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
+        assert not out["A1 trim scene01_shot2.mp4"]["pass"] and out["V1 trim scene01_shot2.mp4"]["pass"]
+        # the right LENGTH of sound from the wrong place (its head, not the
+        # portion's): out of sync with the picture
+        snd._left, snd._d = 0, 47
+        out = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
+        assert not out["A1 trim scene01_shot2.mp4"]["pass"], out["A1 trim scene01_shot2.mp4"]
+        snd._left, snd._d = 25, 47
+        # an unreadable left offset certifies nothing
+        sh2.GetLeftOffset = lambda subframe_precision=False: None
+        blind = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
+        assert not blind["V1 trim scene01_shot2.mp4"]["pass"], blind["V1 trim scene01_shot2.mp4"]
+    finally:
+        restore()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_clip_starts_follow_each_other_with_no_gap_overlap_or_accumulated_drift():
+    """Ruling 1's second half. ±1 frame per trimmed clip is conformance; ±1 on
+    every clip ADDED UP is drift, and it fails — as do a gap and an overlap.
+    The trim rows alone cannot see any of these: each clip's own length is
+    within its tolerance in every case below."""
+    manifest = {"kind": "cinematic", "videos": [
+        {"file": f"videos/s{i}.mp4", "sceneIndex": 1, "shotNumber": str(i), "portion": {"start": 0, "end": 2}}
+        for i in range(1, 5)]}
+    portions = handoff.portion_expectations(
+        manifest, {f"s{i}.mp4": (24.0, 240, False) for i in range(1, 5)}, 24.0)
+    assert [(r["length"], r["leftOffset"]) for r in portions] == [(48, 0)] * 4
+
+    def gate(lengths, starts=None):
+        cursor, v1 = 0, []
+        for i, n in enumerate(lengths, 1):
+            s = cursor if starts is None else starts[i - 1]
+            v1.append({"name": f"s{i}.mp4", "start": s, "duration": n, "leftOffset": 0})
+            cursor = s + n
+        obs = {"binVideos": {f"s{i}.mp4" for i in range(1, 5)}, "binAudio": set(),
+               "timeline": {"name": "T", "v1": v1, "a1": [], "markers": {}, "audioTracks": []}}
+        rows = {c["check"]: c for c in handoff.evaluate_verify(manifest, [], obs, cues_expected=False,
+                                                               portions=portions)["checks"]}
+        return rows["V1 clips follow each other"], [rows[f"V1 trim s{i}.mp4"]["pass"] for i in range(1, 5)]
+
+    ok, trims = gate([48, 47, 49, 48])          # ±1 that cancels out
+    assert ok["pass"] and all(trims), ok
+    drift, trims = gate([47, 47, 47, 47])       # every clip 1 short: -1, -2, -3
+    assert not drift["pass"] and all(trims), drift
+    assert any("s3.mp4 starts at 94, -2" in p for p in drift["problems"]), drift["problems"]
+    gap, _ = gate([48, 48, 48, 48], starts=[0, 48, 97, 145])
+    assert not gap["pass"] and any("a gap" in p for p in gap["problems"]), gap
+    lap, _ = gate([48, 48, 48, 48], starts=[0, 47, 95, 143])
+    assert not lap["pass"] and any("an overlap" in p for p in lap["problems"]), lap
+    # a clip whose rate the pool would not report: the intended frames are an
+    # estimate, and a perfect-looking lay is still NOT certified
+    portions[:] = handoff.portion_expectations(manifest, {}, 24.0)
+    assert all(r["itemFpsSource"].startswith("estimate") for r in portions)
+    _, trims = gate([48, 48, 48, 48])
+    assert trims == [False] * 4, trims
+
+
+def test_a_cue_that_falls_outside_its_trimmed_shot_is_named_never_moved():
+    """Ruling 6: cues are never moved, retimed or dropped to fit a portion;
+    where one now falls outside its trimmed shot, the gate NAMES it. Shot 2
+    (47 frames once trimmed) carries two one-second lines: the second runs
+    past the trim. Its marker stays exactly where its line starts."""
+    path, tmp = _v1_1_package()
+    project, restore = _fake_resolve(manifest_path=path)
+    try:
+        real = server.build_timeline(path, "EDIT 01")
+        assert real["ok"], real
+        cues = [(m["frame"], m["duration"], m["name"]) for m in real["plan"]["cueMarkers"]]
+        # laid from the shot's first frame, back to back, at their own length —
+        # the same frames a whole shot 2 would carry (121, 145), not squeezed
+        assert cues[:2] == [(121, 24, "Ada"), (145, 24, "Ben")], cues
+        ver = server.verify_import(path, "EDIT 01")
+        row = {c["check"]: c for c in ver["checks"]}["cues inside their trimmed shot"]
+        assert row["advisory"] and row["pass"] and row["found"] == 1, row
+        assert row["outside"] == ['scene 1 shot 2: Ben "Make mine black." — runs 2 frame(s) past the end of its '
+                                  'trimmed shot'], row["outside"]
+        assert ver["overall"] == "PASS"
+    finally:
+        restore()
+        shutil.rmtree(tmp, ignore_errors=True)
+    # a package with no portion carries no such row (a v1 gate is 0.8.3's)
+    manifest, base = _fixture()
+    cues, _ = handoff.load_cues(manifest, base)
+    v1, a1, markers, vo, pins = _good_timeline()
+    out = handoff.evaluate_verify(manifest, cues, _observed(v1, a1, markers, vo=vo, pins=pins), planned_cues=[])
+    assert not any(c["check"].startswith(("cues inside", "V1 trim", "V1 clips follow", "provisional"))
+                   for c in out["checks"])
+
+
+def test_the_features_read_touches_no_resolve_project():
+    """The studio's pre-build check (ruling 5): `pipeline.py --features` prints
+    the capability block — `portions` and `provisional_mark` among it — and
+    exits 0 without a manifest, without connecting to Resolve, without
+    opening a project. RED on 0.8.3: argparse refuses the call (exit 2,
+    nothing on stdout), which is exactly what the studio must read as "this
+    reader cannot honour a portion"."""
+    proc = subprocess.run([sys.executable, os.path.join(HERE, "..", "pipeline.py"), "--features"],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr[-400:]
+    rep = json.loads(proc.stdout)
+    assert rep["ok"] is True and rep["featuresOnly"] is True and "steps" not in rep
+    assert {"portions", "provisional_mark"} <= set(rep["features"]) and rep["features"] == rep["capabilities"]["features"]
+    assert rep["capabilities"]["version"] == server._version()
+    # in-process, with every door to Resolve counted
+    import io
+    import contextlib
+    import pipeline
+    touched = []
+    saved = (rapi.connect, rapi.launch_and_connect, sys.argv)
+    rapi.connect = lambda: touched.append("connect")
+    rapi.launch_and_connect = lambda *a, **k: touched.append("launch")
+    sys.argv = ["pipeline.py", "--features"]
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            code = pipeline.main()
+    finally:
+        rapi.connect, rapi.launch_and_connect, sys.argv = saved
+    assert code == 0 and touched == [], touched
+    assert json.loads(buf.getvalue())["features"] == server.capabilities()["features"]
+    # the manifest is still required for everything else
+    proc = subprocess.run([sys.executable, os.path.join(HERE, "..", "pipeline.py")],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 2 and "manifest" in proc.stderr and not proc.stdout
+
+
+def test_a_v1_1_dry_run_offline_plans_the_portion_at_an_estimated_rate():
+    """Offline (no Resolve, empty fixture media so no ffprobe answer), the
+    plan still lays the portion's frames — flagged as an ESTIMATE at the
+    timeline rate — and builds `wouldBuild` on disk presence as before."""
+    path, tmp = _v1_1_package()
+    try:
+        proc = subprocess.run([sys.executable, os.path.join(HERE, "..", "pipeline.py"), path, "--dry-run"],
+                              capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "OSIDE_RESOLVE_OFFLINE": "1"})
+        rep = json.loads(proc.stdout)
+        assert proc.returncode == 0 and rep["ok"], rep.get("error")
+        p = rep["steps"]["plan"]["plan"]["portions"][0]
+        assert p["itemFpsSource"] == "estimate (timeline rate)" and (p["startFrame"], p["endFrame"]) == (25, 71), p
+        names = [m["name"] for m in rep["steps"]["plan"]["plan"]["markers"]]
+        assert names == ["shot 1A · PROVISIONAL — APPROVED", "shot 2 · PENDING TAKE",
+                         "shot 1 · PENDING TAKE · PROVISIONAL — UNREVIEWED"], names
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def run(tests, say=print, trace=traceback.print_exc) -> dict:

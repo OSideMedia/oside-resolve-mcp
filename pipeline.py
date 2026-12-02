@@ -3,6 +3,7 @@
 #
 #   .venv/bin/python pipeline.py <manifest.json> [--name NAME] [--timeline NAME]
 #                                                [--dry-run] [--no-cues]
+#   .venv/bin/python pipeline.py --features
 #
 # launch Resolve (if closed) → create project from the manifest's kind
 # template → import into bins → build the timeline → verify. Prints a JSON
@@ -17,6 +18,13 @@
 # fps comes from the kind's template — not from whatever project happens to
 # be open in Resolve.
 #
+# --features (0.9.0) prints ONLY the capability block and exits 0: no
+# manifest, no Resolve, no project. It is the studio's pre-build check — run
+# it BEFORE any timeline exists and refuse a package whose wanted features the
+# reader lacks (`portions`, `provisional_mark`). A reader older than 0.9.0
+# answers it with an argparse usage error on stderr, exit 2 and NOTHING on
+# stdout, which the studio reads as "no features block": refuse.
+#
 # This is what the studio's "Build in Resolve" button spawns; the MCP tools in
 # server.py expose the same steps individually for agent-driven sessions.
 # ============================================================================
@@ -29,18 +37,26 @@ import server
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="oside-davinci/v1 package → Resolve project")
-    ap.add_argument("manifest", help="path to the package's manifest.json")
+    ap = argparse.ArgumentParser(description="oside-davinci/v1 or v1.1 package → Resolve project")
+    ap.add_argument("manifest", nargs="?", help="path to the package's manifest.json")
     ap.add_argument("--name", help="Resolve project name (default: the board name)")
     ap.add_argument("--timeline", default="EDIT 01", help="timeline name (default: EDIT 01)")
     ap.add_argument("--dry-run", action="store_true", help="print the plan, touch nothing")
     ap.add_argument("--no-cues", action="store_true", help="skip dialogue-cue range markers")
+    ap.add_argument("--features", action="store_true",
+                    help="print the capability block only — no manifest, no Resolve, no project")
     args = ap.parse_args()
     cues = not args.no_cues
 
     # The capability block rides at the top level too: OSIDE's Build-in-Resolve
     # dialog reads report.features to warn about an older MCP (v0.2.0 handshake).
     caps = server.capabilities()
+    if args.features:
+        # the whole read: a constant block, nothing connected, nothing opened
+        print(json.dumps({"ok": True, "featuresOnly": True, "capabilities": caps, "features": caps["features"]}))
+        return 0
+    if not args.manifest:
+        ap.error("the following arguments are required: manifest")
     report = {"ok": False, "steps": {}, "capabilities": caps, "features": caps["features"]}
 
     def step(key: str, result: dict) -> bool:
