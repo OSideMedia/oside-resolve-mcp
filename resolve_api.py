@@ -265,6 +265,30 @@ def clips_by_filename(folder) -> dict:
     return out
 
 
+def clip_file_path(item) -> str | None:
+    """A media-pool item's `File Path`, None when it will not say."""
+    try:
+        path = item.GetClipProperty("File Path")
+    except (AttributeError, TypeError):
+        return None
+    return path if isinstance(path, str) and path else None
+
+
+def clip_for_path(folder, abs_path: str):
+    """The bin's item whose File Path IS this file (both sides resolved), or
+    None. A portion's clip is chosen this way, never by name: two files can
+    share a basename, and by name the last one listed wins (round 2, Codex
+    2026-12-01). An item that will not report its path is never chosen."""
+    if folder is None:
+        return None
+    want = os.path.realpath(abs_path)
+    for clip in folder.GetClipList() or []:
+        path = clip_file_path(clip)
+        if path and os.path.realpath(path) == want:
+            return clip
+    return None
+
+
 def build_timeline(project, media_pool, name: str, video_items: list, markers: list[dict]):
     """New timeline named `name`; clips appended in order; one marker per clip.
 
@@ -782,6 +806,28 @@ def clip_duration_frames(item, timeline_fps: float | None = None) -> int | None:
         # local import: handoff owns the ffprobe helper and imports this module
         from handoff import probe_duration_seconds, seconds_to_frames
         return seconds_to_frames(probe_duration_seconds(path), fps)
+    return None
+
+
+def clip_video_frames(item) -> int | None:
+    """A VIDEO item's own frame count, the unit a portion is trimmed in:
+    Resolve's `Frames`, else the file's video stream (ffprobe `nb_frames`, or
+    the stream's own duration), else None. Never the container duration and
+    never a timecode estimate — sound that outlasts the picture would count
+    frames the clip does not have (round 2, Codex 2026-12-01). None refuses a
+    portion before any append."""
+    try:
+        frames = item.GetClipProperty("Frames")
+        if frames not in (None, ""):
+            n = int(frames)
+            return n if n > 0 else None
+    except (AttributeError, TypeError, ValueError):
+        pass
+    path = clip_file_path(item)
+    if path:
+        # local import: handoff owns the ffprobe helpers and imports this module
+        from handoff import probe_video_frames
+        return probe_video_frames(path)
     return None
 
 

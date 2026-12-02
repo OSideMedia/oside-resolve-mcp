@@ -21,7 +21,11 @@ exporter half (OSIDE) lands after this reader is verified.
   never laid. The arithmetic is exact (seconds as written, NTSC rates as 24000/1001
   and kin), so no slack can move either end outward. A clip whose rate or length the
   media pool will not report is refused before any append (the dry run says
-  `wouldBuild: false`), never trimmed on an estimate. The shot goes in as clip-info `AppendToTimeline` with `startFrame` /
+  `wouldBuild: false`), never trimmed on an estimate. The length is the clip's own
+  VIDEO frames (Resolve's `Frames`, else the file's video stream), never the
+  container's duration, which audio outlasting the picture would stretch. A
+  portion's media-pool item is chosen by the package file's path, never its name,
+  in the build and the gate alike; a bin holding only a namesake refuses it. The shot goes in as clip-info `AppendToTimeline` with `startFrame` /
   `endFrame` and nothing else (no `mediaType`, so the clip's own sound comes with it;
   no `recordFrame`, so it lands at the end of V1 in shot order). Every other shot goes
   in as the bare item, as before. A shape that is wrong, a negative start, an end not
@@ -41,16 +45,20 @@ exporter half (OSIDE) lands after this reader is verified.
     frame off as a whole but never gain frames at one end. The clip must be the
     expected media-pool item. Nothing is certified on an estimated clip rate, an
     unread length, the template's timeline rate or an unreadable offset.
-  - `A1 trim <clip>`: the same media-pool item's sound, starting within ±1 of its
-    picture over the same interval. A clip the pool will not describe is
+  - `A1 trim <clip>`: the same media-pool item's sound, from its picture's frame,
+    playing exactly the picture's source frames (picture-to-sound offset zero). A
+    clip the pool will not describe, or whose picture's trim did not pass, is
     `unverified`, and that is a failure, never a pass.
   - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up,
     measured on the read-back intervals. It is never certified past an uncertified
     trim.
   - `provisional footage marked`: Blue, the tag, the exact name, the label line and
     the outcome line.
-  - `cues on trimmed shots as written`: reads the BUILT markers. It FAILS, naming
-    each cue omitted, moved or retimed against where it was written. It names, without
+  - `cues on trimmed shots as written`: reads the BUILT markers inside each trimmed
+    shot's own laid interval. It FAILS, naming each cue omitted, moved or retimed
+    against where it was written; a line the trim left no room for reads `handoff
+    incomplete` and travels with its speaker, text and written frame and length
+    (`conflicts`), and the `cue markers` count fails with it (`droppedByTrim`). It names, without
     failing, a cue that keeps its length past the trimmed end and a text task the
     shorter shot left no room for. Cues and narration are never moved, retimed or
     dropped to fit a portion.
@@ -84,8 +92,11 @@ exporter half (OSIDE) lands after this reader is verified.
 - How a TRIMMED clip at another rate conforms (24 fps on 23.976). The gate holds it to
   the exact conformed interval ±1, an assumption measured only for audio.
 - A cue written to start past a trimmed shot's end is still not laid, so it never
-  sits on the next shot's picture. The gate fails and names it. Where such a line
-  should go instead is the owner's call.
+  sits on the next shot's picture. The gate fails with `handoff incomplete` and
+  carries the line for editorial resolution — accepted by the owner for now
+  (2026-12-01): no placement is invented.
+- How Resolve reports a linked sound's left offset on A1 (the `A1 trim` row now
+  holds it to its picture's exactly).
 
 ## 0.8.3 — 2026-10-31
 

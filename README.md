@@ -136,7 +136,9 @@ Cues, text tasks and narration are **never moved, retimed or dropped to fit a
 portion**. They are laid from the trimmed shot's first frame at their written
 lengths, exactly as before. The gate reads the built markers back:
 - a cue that runs past the end of its trimmed shot is named;
-- a cue that would START past it is named, and the gate fails;
+- a cue that would START past it is not laid, and the gate fails with
+  `handoff incomplete`, carrying the line, its speaker and its written frame and
+  length so the editor can place it;
 - a text task the shorter shot leaves no room for is named.
 
 The build still never puts a line on the next shot's picture.
@@ -347,15 +349,17 @@ The full surface, with the behaviour each one guarantees.
      interval in timeline frames. A clip at another rate conforms by duration. In,
      out and length are each held to ±1 frame: the interval may sit a frame off as a
      whole, but never gain a frame at one end. [25,74) against [24,72) fails.
-     - The clip must be the media-pool item the portion names.
+     - The clip must be the media-pool item whose File Path is the package's file;
+       the build and the gate both choose it by path, never by name.
      - The row FAILS when the left offset is unreadable, when the clip's rate or
        length was not reported, or when the timeline rate is the template's rather
        than Resolve's. A trim nobody could see, or could only estimate, is not
        certified.
    - `A1 trim <clip>`: the SAME media-pool item's sound (matched by its unique id,
-     not its name) starts within ±1 of its picture and covers the same interval. A
-     clip the media pool will not describe (sound or not) is `unverified`. So is one
-     whose picture's trim is not certified. Unverified is a FAIL, never a pass.
+     not its name) starts on its picture's frame and plays exactly the picture's
+     source frames, in and out: picture-to-sound offset zero. A clip the media pool
+     will not describe (sound or not) is `unverified`. So is one whose picture's
+     `V1 trim` did not pass. Unverified is a FAIL, never a pass.
    - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up.
      Every start is within ±1 of where the portions' read-back intervals put it. It
      is never certified past an uncertified trim.
@@ -363,11 +367,15 @@ The full surface, with the behaviour each one guarantees.
      tagged shot marker. Its name is exactly as built (outcome, then the label), its
      note starts with the label, and an unapproved take keeps its outcome line. The
      row names the shots in `detail`.
-   - `cues on trimmed shots as written`: reads the BUILT markers. Each cue on a
-     trimmed shot must be at its written frame and written length. A cue omitted,
-     moved or retimed FAILS the row, named. It names, without failing, a cue that
-     keeps its length past the trimmed end and a text task the shorter shot left no
-     room for.
+   - `cues on trimmed shots as written`: reads the BUILT markers, looking for each
+     cue only inside its own shot's laid interval. Each cue on a trimmed shot must be
+     at its written frame and written length. A cue omitted, moved or retimed FAILS
+     the row, named. A cue written to start past the trimmed end is not laid: the row
+     says `handoff incomplete` and carries the line itself under `conflicts` (shot,
+     speaker, line, written frame and length, frames into its shot), for the editor
+     to place. The `cue markers` count row fails with it (`droppedByTrim`). It names,
+     without failing, a cue that keeps its length past the trimmed end and a text
+     task the shorter shot left no room for.
 
 5. `snapshot_timeline(out_path, timeline_name=None)` (0.7.0) — export a
    timeline (the current one by default) as **OTIO** to a NEW file, and return
@@ -620,7 +628,8 @@ appear in the tool's `error` field.
 | `manifest.videos[i].provisional must be 'approved', 'unreviewed' or absent` | another word, a number or a list | the studio writes one of the two words, or leaves the key out |
 | `manifest.videos[i].portion … holds no whole frame of <clip> at its N fps` | the portion is shorter than one frame once its start rounds up and its end rounds down at the clip's own rate — refused before any timeline is made, dry run included. Offline the rate is only an estimate, so the plan WARNS instead | widen the portion in the studio, or clear it to lay the whole clip |
 | `manifest.videos[i].portion ends at … past the end of <clip> (N frames at R fps)` | the portion's end, in seconds and before any rounding, is past the clip the media pool holds — a different file under the same name, or a portion set on another take | set the portion again in the studio and re-export |
-| `manifest.videos[i].portion cannot be laid: Resolve did not report the frame rate or length of <clip>` | the media pool would not give the clip's own rate or frame count, so its trim would be a guess — refused before any timeline is made; the dry run says `wouldBuild: false` with the same sentence (offline, where the pool was never asked, it lists it under `portionUnverifiable` and the build decides) | check the clip opens and plays in the Media Pool (relink it if offline), then build again |
+| `manifest.videos[i].portion cannot be laid: the media pool's <clip> is not this package's file` | a clip of that name is in the bin, but none whose File Path is the package's file — a portion's clip is chosen by its path, never its name, so a namesake is never trimmed. Refused before any timeline is made; the dry run says `wouldBuild: false` | import the package again (import_package), then build again |
+| `manifest.videos[i].portion cannot be laid: Resolve did not report the frame rate or length of <clip>` | the media pool would not give the clip's own rate or frame count (and the file's VIDEO stream would not either — a container's length, which runs to the end of its longest stream, is never used), so its trim would be a guess — refused before any timeline is made; the dry run says `wouldBuild: false` with the same sentence (offline, where the pool was never asked, it lists it under `portionUnverifiable` and the build decides) | check the clip opens and plays in the Media Pool (relink it if offline), then build again |
 | `Manifest not found` / `Not an oside-davinci/v1 or v1.1 manifest` (0.8 and older: `Not an oside-davinci/v1 manifest`) | wrong path, or not a package this server understands — an older server says the second sentence for every v1.1 package, on purpose | point at the package's `manifest.json`; compare `resolve_status().capabilities.manifests`; a v1.1 package needs 0.9.0 or later |
 
 ## Contributing

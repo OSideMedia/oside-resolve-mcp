@@ -531,8 +531,8 @@ def _plan(manifest: dict, base: str, timeline_name: str, cues_on: bool,
         """A portion clip's own rate and length off the file (ffprobe), when
         the media pool cannot say."""
         rate = handoff.probe_video_rate(abs_path)
-        secs = handoff.probe_duration_seconds(abs_path) if rate else None
-        frames = int(secs * rate + 1e-6) if (rate and secs is not None) else None
+        # the VIDEO stream's own count, never the container's length (round 2)
+        frames = handoff.probe_video_frames(abs_path) if rate else None
         return rate, frames, "ffprobe" if rate else "unknown"
 
     item_lookup = offline_item_lookup
@@ -591,11 +591,16 @@ def _plan(manifest: dict, base: str, timeline_name: str, cues_on: bool,
                 return handoff.seconds_to_clip_frames(secs, fps), ("ffprobe" if secs is not None else "unknown")
 
             def item_lookup(v, abs_path):  # noqa: F811 — the pool's answer beats the file's
-                item = by_name["videos"].get(os.path.basename(abs_path))
+                # chosen by the package file's PATH, never its name (round 2):
+                # the build appends exactly the item decided here
+                item = rapi.clip_for_path(video_bin, abs_path)
                 if item is None:
+                    if os.path.basename(abs_path) in by_name["videos"]:
+                        return None, None, handoff.NOT_THE_PACKAGE_FILE
                     return offline_item_lookup(v, abs_path)
-                # `Frames` UNCONFORMED: the item's own count, the unit of a trim
-                return rapi.clip_fps(item), rapi.clip_duration_frames(item), "resolve"
+                ctx.setdefault("portionItems", {})[os.path.basename(abs_path)] = item
+                # the item's OWN video frames, unconformed: the unit of a trim
+                return rapi.clip_fps(item), rapi.clip_video_frames(item), "resolve"
 
     except rapi.ResolveError as e:
         fps, fps_source = _template_fps(manifest), "template"
@@ -685,8 +690,12 @@ def build_timeline(manifest_path: str, timeline_name: str = "EDIT 01",
         # A portion shot goes as clip-info with its item frames; every other
         # shot as the bare item, exactly as before 0.9.0.
         trims = {os.path.basename(c["file"]): c["portion"] for c in plan["clips"] if c.get("portion")}
+        # a trim goes out on the item its PATH chose in the plan (round 2)
+        chosen = ctx.get("portionItems") or {}
+        if any(f not in chosen for f in trims):
+            raise rapi.ResolveError("A portion's media-pool item was not chosen by its file path — build again.")
         items = [by_name["videos"][m["file"]] if m["file"] not in trims else
-                 {"mediaPoolItem": by_name["videos"][m["file"]],
+                 {"mediaPoolItem": chosen[m["file"]],
                   "startFrame": trims[m["file"]]["startFrame"], "endFrame": trims[m["file"]]["endFrame"]}
                  for m in plan["markers"]]
         markers = [{"name": m["name"], "note": m["note"]} for m in plan["markers"]]
@@ -899,9 +908,19 @@ def verify_import(manifest_path: str, timeline_name: str | None = None, cues: bo
             videos = manifest.get("videos") or []
             vbin = rapi.find_bin(media_pool, (videos[0].get("bin") if videos else None) or "VIDEOS")
             pool = rapi.clips_by_filename(vbin) if vbin else {}
-            info = {n: (rapi.clip_fps(it), rapi.clip_duration_frames(it), rapi.clip_has_audio(it),
-                        rapi.media_id(it))
-                    for n, it in pool.items()}
+            # each portion's item chosen by the package file's PATH, as the
+            # build chose it — a namesake that wins a name lookup is never
+            # what the gate expects (round 2)
+            info = {}
+            for v in videos:
+                if not handoff.has_portion(v):
+                    continue
+                name = os.path.basename(v["file"])
+                it = rapi.clip_for_path(vbin, os.path.join(base, v["file"]))
+                info[name] = ((rapi.clip_fps(it), rapi.clip_video_frames(it), rapi.clip_has_audio(it),
+                               rapi.media_id(it)) if it is not None else
+                              (None, None, None, None,
+                               handoff.NOT_THE_PACKAGE_FILE if name in pool else "resolve"))
             # a template rate is not Resolve's: nothing is certified on it
             portions = handoff.portion_expectations(manifest, info, tl_fps,
                                                     timeline_fps_measured=tl_fps_measured)

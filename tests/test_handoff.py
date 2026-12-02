@@ -482,8 +482,13 @@ def _fake_resolve(monkeypatch_target=server, videos_frames=(120, 96, 200), audio
     — needed whenever a test builds a manifest the fixture does not contain
     (an extra take, a different pin), or the clip would never reach the bin and
     the build would report it unplaced for the wrong reason."""
-    manifest, _ = _fixture() if manifest_path is None else server._load_manifest(manifest_path)
-    vclips = [FakeClip(os.path.basename(v["file"]), f) for v, f in zip(manifest["videos"], videos_frames)]
+    manifest, pkg = _fixture() if manifest_path is None else server._load_manifest(manifest_path)
+    # A package with a portion gets each video's File Path, as import_package
+    # leaves it: a portion's clip is chosen by the package file's path, never
+    # by its name (round 2). Other packages keep 0.8.3's path-less fakes.
+    paths = any(v.get("portion") is not None for v in manifest["videos"])
+    vclips = [FakeClip(os.path.basename(v["file"]), f, path=os.path.join(pkg, v["file"]) if paths else None)
+              for v, f in zip(manifest["videos"], videos_frames)]
     aclips = [FakeClip(os.path.basename(a["file"]), f) for a, f in zip(manifest["audio"], audio_frames)]
     if with_bins:
         root = FakeFolder("Master", subs=[FakeFolder("VIDEOS", vclips), FakeFolder("VO", aclips), FakeFolder("TIMELINES")])
@@ -4857,6 +4862,94 @@ def test_a_portion_whose_clip_rate_is_unknown_is_never_sent():
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_a_portions_clip_length_is_its_pictures_never_the_containers():
+    """Round 2 (Codex 2026-12-01): when Resolve answers neither `Frames` nor
+    `Duration`, 0.9.0 counted the clip off ffprobe's CONTAINER duration, which
+    runs to the end of the longest stream. Sound that outlasts the picture
+    (5 s of audio under 4 s = 96 frames of video) let a portion ending at
+    4.5 s pass and be appended. The length is now the VIDEO stream's own
+    count, and unknown when the stream will not say, which refuses the
+    portion before any append."""
+    orig = (handoff.probe_duration_seconds, getattr(handoff, "probe_video_frames", None))
+    handoff.probe_duration_seconds = lambda path: 5.0           # container: audio runs 5 s
+    try:
+        for picture, want in [(96, "manifest.videos[1].portion ends at 4.5 s, past the end of "
+                                   "scene01_shot2.mp4 (96 frames at 24 fps)"),
+                              (None, "manifest.videos[1].portion cannot be laid: Resolve did not report the "
+                                     "frame rate or length of scene01_shot2.mp4")]:
+            handoff.probe_video_frames = lambda path, n=picture: n  # the video stream's own count
+            path, tmp = _v1_1_package(lambda m: m["videos"][1].__setitem__("portion", {"start": 1.0, "end": 4.5}))
+            project, restore = _fake_resolve(manifest_path=path)
+            clip = rapi.clips_by_filename(rapi.find_bin(project.GetMediaPool(), "VIDEOS"))["scene01_shot2.mp4"]
+            plain = clip.GetClipProperty
+            clip.GetClipProperty = lambda key, plain=plain: "" if key in ("Frames", "Duration") else plain(key)
+            try:
+                real = server.build_timeline(path, "EDIT 01")
+                assert not real["ok"] and want in real["error"], (picture, real)
+                assert project.GetTimelineCount() == 0 and project.GetMediaPool().appends == []
+            finally:
+                restore()
+                shutil.rmtree(tmp, ignore_errors=True)
+    finally:
+        handoff.probe_duration_seconds = orig[0]
+        if orig[1] is None:
+            del handoff.probe_video_frames
+        else:
+            handoff.probe_video_frames = orig[1]
+
+
+def test_a_portion_clip_is_chosen_by_its_file_path_never_by_its_name():
+    """Round 2 (Codex 2026-12-01): build and verify chose a portion's
+    media-pool item by BASENAME, so a namesake from another folder that won
+    the bin lookup was laid, and the gate then certified the namesake's id.
+    The item is chosen by the package file's full path (its File Path)."""
+    path, tmp = _v1_1_package()
+    project, restore = _fake_resolve(manifest_path=path)
+    vbin = rapi.find_bin(project.GetMediaPool(), "VIDEOS")
+    real_clip = rapi.clips_by_filename(vbin)["scene01_shot2.mp4"]
+    namesake = FakeClip("scene01_shot2.mp4", 240, path="/Volumes/Other/scene01_shot2.mp4")
+    vbin._clips.append(namesake)                       # the namesake wins a lookup by name
+    assert rapi.clips_by_filename(vbin)["scene01_shot2.mp4"] is namesake
+    try:
+        r = server.build_timeline(path, "EDIT 01")
+        assert r["ok"], r.get("error")
+        sent = [it for call in project.GetMediaPool().appends for it in call
+                if isinstance(it, dict) and "recordFrame" not in it]   # the trim, not the VO placements
+        assert [it["mediaPoolItem"] for it in sent] == [real_clip], [it["mediaPoolItem"]._path for it in sent]
+        ok = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
+        assert ok["V1 trim scene01_shot2.mp4"]["pass"], ok["V1 trim scene01_shot2.mp4"]
+        # the namesake laid in its place is NOT certified, though it wins the
+        # name lookup the old gate used to choose what to expect
+        tl = project.GetCurrentTimeline()
+        for x in tl._tracks[("video", 1)] + tl._tracks[("audio", 1)]:
+            if x._media is real_clip:
+                x._media = namesake
+        bad = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
+        assert not bad["V1 trim scene01_shot2.mp4"]["pass"], bad["V1 trim scene01_shot2.mp4"]
+        assert not bad["A1 trim scene01_shot2.mp4"]["pass"], bad["A1 trim scene01_shot2.mp4"]
+    finally:
+        restore()
+        shutil.rmtree(tmp, ignore_errors=True)
+    # only the namesake in the bin: nothing is laid, dry run included
+    path, tmp = _v1_1_package()
+    project, restore = _fake_resolve(manifest_path=path)
+    vbin = rapi.find_bin(project.GetMediaPool(), "VIDEOS")
+    vbin._clips[1] = FakeClip("scene01_shot2.mp4", 240, path="/Volumes/Other/scene01_shot2.mp4")
+    want = ("manifest.videos[1].portion cannot be laid: the media pool's scene01_shot2.mp4 is not this "
+            "package's file")
+    try:
+        dry = server.build_timeline(path, "EDIT 01", dry_run=True)
+        assert dry["ok"] and dry["wouldBuild"] is False, dry
+        assert any(want in u for u in dry["plan"]["portionUnverifiable"]), dry["plan"].get("portionUnverifiable")
+        real = server.build_timeline(path, "EDIT 01")
+        assert not real["ok"] and want in real["error"], real
+        assert project.GetTimelineCount() == 0 and project.GetMediaPool().appends == []
+    finally:
+        restore()
+        shutil.rmtree(tmp, ignore_errors=True)
+    assert _readme_has("portion cannot be laid: the media pool's <clip> is not this package's file")
+
+
 def test_a_malformed_portion_or_provisional_is_refused_with_a_readme_sentence():
     """The loader's half of the contract: shape, start >= 0, end > start, v1.1
     only, never on provisional footage (ruling 3), and `provisional` one of
@@ -5172,19 +5265,26 @@ def test_a_portions_own_sound_is_matched_by_what_it_plays_and_never_passes_unkno
     # a sound that could not say what it plays certifies nothing
     row = _one_portion_gate(pic, [{**snd, "mediaId": None}])["A1 trim s2.mp4"]
     assert not row["pass"], row
-    # the same sound one frame after its picture, over the same interval: ±1,
-    # as the runbook says
-    row = _one_portion_gate(pic, [{**snd, "start": 1}])["A1 trim s2.mp4"]
-    assert row["pass"], row
-    # …two frames after is out of sync
-    row = _one_portion_gate(pic, [{**snd, "start": 2}])["A1 trim s2.mp4"]
-    assert not row["pass"], row
-    # its sound laid from the wrong place in the file
-    row = _one_portion_gate(pic, [{**snd, "leftOffset": 0}])["A1 trim s2.mp4"]
-    assert not row["pass"], row
-    # a picture whose trim is not certified certifies no sound
+    # Round 2 (Codex 2026-12-01): SYNC IS PICTURE TO SOUND, exactly. The sound
+    # must start on its picture's frame and play the picture's own source
+    # frames; ±1 against the request let them drift two frames apart.
+    for drift in ({"start": 1}, {"start": 2}, {"leftOffset": 25}, {"duration": 47}, {"leftOffset": 0}):
+        row = _one_portion_gate(pic, [{**snd, **drift}])["A1 trim s2.mp4"]
+        assert not row["pass"], (drift, row)
+    # V1 [23,71) passes (the interval a frame off as a whole) and A1 [25,73)
+    # is within ±1 of the request too, at the same timeline start — but the
+    # sound plays two source frames after its picture
+    rows = _one_portion_gate({**pic, "leftOffset": 23}, [{**snd, "leftOffset": 25}])
+    assert rows["V1 trim s2.mp4"]["pass"] and not rows["A1 trim s2.mp4"]["pass"], rows["A1 trim s2.mp4"]
+    assert "picture-to-sound offset +2" in rows["A1 trim s2.mp4"]["detail"], rows["A1 trim s2.mp4"]
+    # …and the same shift on both stays in sync
+    rows = _one_portion_gate({**pic, "leftOffset": 23}, [{**snd, "leftOffset": 23}])
+    assert rows["V1 trim s2.mp4"]["pass"] and rows["A1 trim s2.mp4"]["pass"], rows["A1 trim s2.mp4"]
+    # a picture whose trim FAILED certifies no sound, however right the sound
+    # looks against the request (round 1 expected a pass here)
     rows = _one_portion_gate({**pic, "leftOffset": 26, "duration": 46}, [{**snd, "leftOffset": 24}])
-    assert not rows["V1 trim s2.mp4"]["pass"] and rows["A1 trim s2.mp4"]["pass"], rows
+    assert not rows["V1 trim s2.mp4"]["pass"] and not rows["A1 trim s2.mp4"]["pass"], rows
+    assert rows["A1 trim s2.mp4"]["unverified"], rows["A1 trim s2.mp4"]
     rows = _one_portion_gate({**pic, "leftOffset": None}, [snd])
     assert not rows["A1 trim s2.mp4"]["pass"] and rows["A1 trim s2.mp4"]["unverified"], rows["A1 trim s2.mp4"]
 
@@ -5255,10 +5355,17 @@ def test_a_cue_on_a_trimmed_shot_is_read_back_as_written_and_never_quietly_lost(
         rows = {c["check"]: c for c in ver["checks"]}
         row = rows["cues on trimmed shots as written"]
         assert not row["pass"] and row["notAsWritten"] == [
-            'scene 1 shot 2: Ben "Make mine black." — omitted: it starts at frame 145, past the end of its '
-            'trimmed shot (frame 143)'], row
+            'scene 1 shot 2: Ben "Make mine black." — not laid, handoff incomplete: written to start at frame '
+            '145 (25 frames into its shot) for 24 frame(s), past the end of its trimmed shot (frame 143); '
+            'place it in the edit'], row
         assert any("Ada" in n and "runs 2 frame(s) past" in n for n in row["named"]), row["named"]
-        assert rows["cue markers"]["pass"] and ver["overall"] == "FAIL"
+        assert row["detail"].startswith("handoff incomplete"), row["detail"]
+        assert row["conflicts"] == [{"shot": "scene 1 shot 2", "speaker": "Ben", "line": "Make mine black.",
+                                     "frame": 145, "duration": 24, "offsetInShot": 25, "shotEnd": 143}], row
+        # round 2: the count row no longer calls the dropped line "skipped by design"
+        cnt = rows["cue markers"]
+        assert not cnt["pass"] and cnt["droppedByTrim"] == 1, cnt
+        assert ver["overall"] == "FAIL"
     finally:
         restore()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -5284,8 +5391,35 @@ def test_a_cue_on_a_trimmed_shot_is_read_back_as_written_and_never_quietly_lost(
         manifest, lines, obs, planned_cues=built, portions=portions, authored_cues=written)["checks"]}[
         "cues on trimmed shots as written"]
     assert not row["pass"] and row["notAsWritten"] == [
-        'scene 1 shot 1: Ada "line 2" — omitted: it starts at frame 25, past the end of its trimmed shot '
-        '(frame 24)'], row
+        'scene 1 shot 1: Ada "line 2" — not laid, handoff incomplete: written to start at frame 25 (25 frames '
+        'into its shot) for 24 frame(s), past the end of its trimmed shot (frame 24); place it in the edit'], row
+
+    # Round 2 (Codex 2026-12-01): the omitted line's NAMESAKE on the next,
+    # untrimmed shot — same speaker, line and length, at frame 25 — is that
+    # shot's own cue, not the lost one. The search is held to the trimmed
+    # shot's own built interval, and the count row sees the loss too.
+    manifest = {"kind": "cinematic", "videos": [
+        {"file": "videos/s.mp4", "sceneIndex": 1, "shotNumber": "1", "portion": {"start": 0, "end": 1.0}},
+        {"file": "videos/t.mp4", "sceneIndex": 1, "shotNumber": "2"}]}
+    lines = [{"speaker": "Ada", "line": "line 1", "estSeconds": 1.0, "videoFile": "videos/s.mp4"},
+             {"speaker": "Ada", "line": "line 2", "estSeconds": 1.0, "videoFile": "videos/s.mp4"},
+             {"speaker": "Ada", "line": "line 2", "estSeconds": 1.0, "videoFile": "videos/t.mp4"}]
+    starts, lens = {"s.mp4": 0, "t.mp4": 24}, {"s.mp4": 24, "t.mp4": 48}
+    portions = handoff.portion_expectations(manifest, {"s.mp4": (24.0, 48, False, "id")}, 24.0)
+    built = handoff.cue_rows(manifest, lines, starts, lens, 24.0)
+    written, _ = handoff.authored_rows(manifest, lines, [], starts, lens, 24.0, portions, 24.0)
+    assert [r["frame"] for r in built] == [1, None, 25] and [r["frame"] for r in written] == [1, 25, 25]
+    cue = {"name": "Ada", "duration": 24, "customData": rapi.CUE_TAG, "color": "x"}
+    obs = {"binVideos": {"s.mp4", "t.mp4"}, "binAudio": set(), "timeline": {
+        "name": "T", "v1": [{"name": "s.mp4", "start": 0, "duration": 24, "leftOffset": 0, "mediaId": "id"},
+                            {"name": "t.mp4", "start": 24, "duration": 48, "leftOffset": 0, "mediaId": None}],
+        "a1": [], "audioTracks": [],
+        "markers": {1: {**cue, "note": "line 1"}, 25: {**cue, "note": "line 2"}}}}
+    rows = {c["check"]: c for c in handoff.evaluate_verify(
+        manifest, lines, obs, planned_cues=built, portions=portions, authored_cues=written)["checks"]}
+    row = rows["cues on trimmed shots as written"]
+    assert not row["pass"] and len(row["notAsWritten"]) == 1 and "line 2" in row["notAsWritten"][0], row
+    assert not rows["cue markers"]["pass"] and rows["cue markers"]["droppedByTrim"] == 1, rows["cue markers"]
 
     # a package with no portion carries no such row (a v1 gate is 0.8.3's)
     manifest, base = _fixture()
