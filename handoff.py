@@ -1283,8 +1283,9 @@ def _source_misses(r: dict, it: dict, tol: int) -> tuple[list[str], list[int]]:
     """Round 4 (owner terms 86, FLOWTEST 2026-12-01): a trim is judged on the
     SOURCE frames Resolve reports it laid — sourceStartFrame and the EXCLUSIVE
     sourceEndFrame (a whole 120-frame clip reads 0..119 laid 119 long, a trim
-    of [25,72) at the same rate as its timeline reads 25..72) — against the
-    intended [startFrame, endFrame). Returns (misses, conformance loss).
+    of [25,71) at the same rate as its timeline reads 25..71, FLOWTEST (d)) —
+    against the intended [startFrame, endFrame). Returns (misses, conformance
+    loss).
 
     The start must be exact: no excluded footage at the head, no intended
     frame lost. The end never past endFrame: no excluded footage at the tail.
@@ -1293,11 +1294,21 @@ def _source_misses(r: dict, it: dict, tol: int) -> tuple[list[str], list[int]]:
     clip on 23.976 loses its last frame exactly as whole clips do (120 -> 119);
     at equal rates, or two frames short, intended footage is lost and it fails.
     The laid length must hold those source frames at these rates (±tol): a
-    length they cannot fill is a retime."""
+    length they cannot fill is a retime.
+
+    Round 5 (owner terms 89): the allowance needs a reported interval holding
+    at least one source frame. [25,25) for a [25,26) request is no footage
+    at all, never a conformance loss."""
     s, e = int(r["startFrame"]), int(r["endFrame"])
-    gs, ge = int(it["sourceStartFrame"]), int(it["sourceEndFrame"])
+    gs, ge = it["sourceStartFrame"], it["sourceEndFrame"]
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in (gs, ge)):
+        return [f"source frames not whole frames ({gs!r}, {ge!r}), so nothing is certified"], []
     differ = abs(float(r["itemFps"]) - float(r["timelineFps"])) >= _PORTION_SAME_RATE
+    empty = ge <= gs
     misses, loss = [], []
+    if empty:
+        misses.append(f"Resolve reports no source frame laid ([{gs}, {ge}) holds none), so no conformance "
+                      "loss can be accepted")
     if gs < s:
         misses.append(f"source starts at frame {gs}, not {s} — excluded {_frames(gs, s)} laid")
     elif gs > s:
@@ -1306,12 +1317,13 @@ def _source_misses(r: dict, it: dict, tol: int) -> tuple[list[str], list[int]]:
         misses.append(f"source runs to frame {ge} (exclusive), past {e} — excluded {_frames(e, ge)} laid")
     elif ge < e:
         short = e - ge
-        if short == 1 and differ:
+        if short == 1 and differ and not empty:
             loss = [ge]
         else:
             misses.append(f"source stops at frame {ge} (exclusive), {short} frame{'s' if short > 1 else ''} short "
-                          f"of {e} — intended {_frames(ge, e)} lost"
-                          + ("; the rates are the same, so this is no conformance loss" if short == 1 else ""))
+                          f"of {e} — intended {_frames(max(ge, s), e)} lost"
+                          + ("; the rates are the same, so this is no conformance loss"
+                             if short == 1 and not differ else ""))
     k = _exact_rate(r["timelineFps"]) / _exact_rate(r["itemFps"]) if differ else Fraction(1)
     held = (ge - gs) * k
     if abs(round(float(int(it["duration"]) - held), 6)) > tol:
@@ -1341,8 +1353,9 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
                           no gap, no overlap, and no drift that accumulates:
                           every start within ±1 of where the plan's lengths
                           (a portion's conformed, floored length — what every
-                          marker, cue and VO line was placed by) put it, and
-                          only once every portion's trim is certified"""
+                          marker, cue and VO line was placed by) put it, the
+                          last clip's END too (round 5), and only once every
+                          portion's trim is certified"""
     wanted = [v for v in manifest.get("videos") or [] if has_portion(v)]
     if not wanted:
         return
@@ -1459,6 +1472,16 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
         else:
             expected_cursor += int(it["duration"])
         cursor = it["start"] + int(it["duration"])
+    # Round 5 (owner terms 89): the timeline's END is held to the plan too,
+    # carrying every frame of drift before it. Starts alone let the last
+    # portions each lay a frame short and the edit end two frames early.
+    if seq:
+        last = seq[-1]
+        end = int(last["start"]) + int(last["duration"])
+        drift = end - expected_cursor
+        if abs(round(drift, 6)) > tol:
+            problems.append(f"{last['name']} ends at {end}, {round(drift, 3):+g} from where the planned "
+                            f"lengths put the end ({round(expected_cursor, 3):g})")
     check("V1 clips follow each other", "no gap, no overlap, drift within ±1 frame", problems or "none",
           not problems, problems=problems, tolerance=tol)
 

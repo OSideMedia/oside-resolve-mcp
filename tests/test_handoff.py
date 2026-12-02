@@ -5413,6 +5413,60 @@ def test_a_trim_is_judged_on_the_source_frames_resolve_reports():
     assert not follow["pass"] and any("p3.mp4 starts at 90, -2" in p for p in follow["problems"]), follow
 
 
+def _three_portions_gate(lays, start=1.01, end=3.0):
+    """Three 24 fps portions on the 23.976 template, laid back to back.
+    `lays` is (duration, sourceStartFrame, sourceEndFrame) per portion.
+    Returns the gate rows by name."""
+    manifest = {"kind": "cinematic", "videos": [
+        {"file": f"videos/p{i}.mp4", "sceneIndex": 1, "shotNumber": str(i),
+         "portion": {"start": start, "end": end}} for i in range(1, len(lays) + 1)]}
+    portions = handoff.portion_expectations(
+        manifest, {f"p{i}.mp4": (24.0, 96, False, f"id{i}") for i in range(1, len(lays) + 1)}, 23.976)
+    v1, cursor = [], 0
+    for i, (n, ss, se) in enumerate(lays, 1):
+        v1.append({"name": f"p{i}.mp4", "start": cursor, "duration": n, "leftOffset": 24, "mediaId": f"id{i}",
+                   "sourceStartFrame": ss, "sourceEndFrame": se})
+        cursor += n
+    obs = {"binVideos": {x["name"] for x in v1}, "binAudio": set(),
+           "timeline": {"name": "T", "v1": v1, "a1": [], "markers": {}, "audioTracks": []}}
+    return {c["check"]: c for c in handoff.evaluate_verify(manifest, [], obs, cues_expected=False,
+                                                            portions=portions)["checks"]}
+
+
+def test_the_conformance_allowance_needs_a_reported_source_frame():
+    """Round 5 (owner terms 89, Codex round-4 MATERIAL 1). The one-frame
+    mixed-rate allowance let a one-frame request [25,26) pass when Resolve
+    reported [25,25) — no source footage at all — laid one frame long. The
+    allowance now applies only to a reported interval holding a frame."""
+    rows = _three_portions_gate([(1, 25, 25)], start=1.01, end=1.084)
+    trim = rows["V1 trim p1.mp4"]
+    assert (trim["startFrame"], trim["endFrame"]) == (25, 26), trim
+    assert not trim["pass"], trim
+    assert "no source frame" in trim["detail"], trim["detail"]
+    assert "conformanceLoss" not in trim, trim
+    # a reported interval running backwards is no source footage either
+    assert not _three_portions_gate([(1, 25, 24)], start=1.01, end=1.084)["V1 trim p1.mp4"]["pass"]
+    # the FLOWTEST (a) lay still passes with its loss named
+    assert _flowtest_a_gate()["V1 trim scene01_shot2.mp4"]["pass"]
+
+
+def test_the_timeline_end_is_held_to_the_plan_with_the_drift_it_carries():
+    """Round 5 (owner terms 89, Codex round-4 MATERIAL 2). The follow-on row
+    checked only each START against the plan, so the last two portions laid
+    a frame short each (-1 at the third start, -2 at its end) passed while
+    the timeline ended two frames early. The final END is held to the plan
+    too, with the drift accumulated before it."""
+    ok = _three_portions_gate([(46, 25, 71)] * 3)["V1 clips follow each other"]
+    assert ok["pass"], ok
+    rows = _three_portions_gate([(46, 25, 71), (45, 25, 71), (45, 25, 71)])
+    assert all(rows[f"V1 trim p{i}.mp4"]["pass"] for i in range(1, 4)), rows
+    follow = rows["V1 clips follow each other"]
+    assert not follow["pass"], follow
+    assert any("ends at 136, -2" in p for p in follow["problems"]), follow["problems"]
+    # one frame short at the very end only: within ±1
+    assert _three_portions_gate([(46, 25, 71), (46, 25, 71), (45, 25, 71)])["V1 clips follow each other"]["pass"]
+
+
 def test_a_portions_own_sound_is_matched_by_what_it_plays_and_never_passes_unknown():
     """Round 1 (Codex 2026-12-01), ruling 6 read back. 0.9.0's A1 row passed
     as ADVISORY when the pool would not say whether the clip has sound,
