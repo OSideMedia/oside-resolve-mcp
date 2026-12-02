@@ -18,25 +18,42 @@ exporter half (OSIDE) lands after this reader is verified.
 - **`portion: {start, end}`** (seconds on the original clip, v1.1 only) is laid as a
   trim. Start rounds UP and the exclusive end rounds DOWN to the clip's own frames at
   its own rate, read off the media pool, so a frame only partly inside the portion is
-  never laid. The shot goes in as clip-info `AppendToTimeline` with `startFrame` /
+  never laid. The arithmetic is exact (seconds as written, NTSC rates as 24000/1001
+  and kin), so no slack can move either end outward. A clip whose rate or length the
+  media pool will not report is refused before any append (the dry run says
+  `wouldBuild: false`), never trimmed on an estimate. The shot goes in as clip-info `AppendToTimeline` with `startFrame` /
   `endFrame` and nothing else (no `mediaType`, so the clip's own sound comes with it;
   no `recordFrame`, so it lands at the end of V1 in shot order). Every other shot goes
   in as the bare item, as before. A shape that is wrong, a negative start, an end not
   after its start, a portion in a v1 package, a portion on provisional footage, a
-  portion with no whole frame and one that ends past its clip are each refused with a
-  README sentence — the last two before any timeline is made, dry run included.
+  portion with no whole frame and one whose end, in seconds and unrounded, is past its
+  clip are each refused with a README sentence — the last two before any timeline is
+  made, dry run included.
 - **Provisional footage is marked** (`provisional: "approved" | "unreviewed"`, in v1
   packages too): the Blue shot marker keeps its colour, tag and shot, and its name and
   note say `PROVISIONAL — APPROVED` or `PROVISIONAL — UNREVIEWED`; the outcome stays.
   `marker_names_shot` accepts a superset of what it accepted, proven against 0.8.3's
   own function on a corpus.
-- **The gate reads the trim back.** `track_items` reads each item's left offset, and a
-  package with portions gets `V1 trim <clip>` (in point and length, ±1 frame),
-  `A1 trim <clip>` (the clip's own sound trimmed with its picture),
-  `V1 clips follow each other` (no gap, no overlap, no drift that adds up),
-  `provisional footage marked`, and the advisory `cues inside their trimmed shot`,
-  which names each cue that now runs past its shot. Cues and narration are never
-  moved, retimed or dropped to fit a portion.
+- **The gate reads the trim back.** `track_items` reads each item's left offset and
+  the media-pool item it plays (`GetUniqueId`). A package with portions gets these rows:
+  - `V1 trim <clip>`: the laid interval against the portion's, in timeline frames. In
+    point, exclusive out and length are each within ±1, so the interval may sit a
+    frame off as a whole but never gain frames at one end. The clip must be the
+    expected media-pool item. Nothing is certified on an estimated clip rate, an
+    unread length, the template's timeline rate or an unreadable offset.
+  - `A1 trim <clip>`: the same media-pool item's sound, starting within ±1 of its
+    picture over the same interval. A clip the pool will not describe is
+    `unverified`, and that is a failure, never a pass.
+  - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up,
+    measured on the read-back intervals. It is never certified past an uncertified
+    trim.
+  - `provisional footage marked`: Blue, the tag, the exact name, the label line and
+    the outcome line.
+  - `cues on trimmed shots as written`: reads the BUILT markers. It FAILS, naming
+    each cue omitted, moved or retimed against where it was written. It names, without
+    failing, a cue that keeps its length past the trimmed end and a text task the
+    shorter shot left no room for. Cues and narration are never moved, retimed or
+    dropped to fit a portion.
 - **`pipeline.py --features`** prints the capability block and exits 0, touching no
   manifest, Resolve or project: the studio's pre-build check. `FEATURES` gains
   `portions` and `provisional_mark`.
@@ -64,8 +81,11 @@ exporter half (OSIDE) lands after this reader is verified.
   the clip's own sound on A1 with the picture (ruling 6). The fake assumes both; the
   `V1 clips follow each other` and `A1 trim` rows read them back on a real build. The
   FLOWTEST check measures them.
-- How a TRIMMED clip at another rate conforms (24 fps on 23.976): the expectation
-  floors by duration like `sfx.expected_lay`, measured only for audio, inside ±1 frame.
+- How a TRIMMED clip at another rate conforms (24 fps on 23.976). The gate holds it to
+  the exact conformed interval ±1, an assumption measured only for audio.
+- A cue written to start past a trimmed shot's end is still not laid, so it never
+  sits on the next shot's picture. The gate fails and names it. Where such a line
+  should go instead is the owner's call.
 
 ## 0.8.3 — 2026-10-31
 

@@ -674,6 +674,12 @@ def build_timeline(manifest_path: str, timeline_name: str = "EDIT 01",
             raise rapi.ResolveError(
                 f"Clips not in the media pool (run import_package first): {', '.join(not_in_bin)}"
             )
+        # A PORTION IS NEVER SENT ON A GUESS (round 1, Codex 2026-12-01): a
+        # clip whose rate or length the pool would not report has estimated
+        # item frames, and the gate's red row would only arrive after Resolve
+        # had laid them. Refused here, before the timeline exists.
+        if plan.get("portionUnverifiable"):
+            raise rapi.ResolveError(" ".join(plan["portionUnverifiable"]))
         # every clip is in the bin past this point, so items and markers are the
         # same list in the same order (rapi.build_timeline zips them)
         # A portion shot goes as clip-info with its item frames; every other
@@ -866,13 +872,15 @@ def verify_import(manifest_path: str, timeline_name: str | None = None, cues: bo
         # Scoring against the raw worklist made the gate FAIL builds that had
         # correctly refused to put a marker on the wrong shot [audit 2026-08-24].
         planned_cues = planned_tasks = tl_fps = None
+        tl_fps_measured = False
         if tl_observed:
             landed = {it["name"]: it["start"] for it in tl_observed["v1"]}
             lengths = {it["name"]: it["duration"] for it in tl_observed["v1"]}
+            fps_measured = True
             try:
                 fps = float(project.GetSetting("timelineFrameRate"))
             except (TypeError, ValueError):
-                fps = _template_fps(manifest)
+                fps, fps_measured = _template_fps(manifest), False
             planned_cues = handoff.cue_rows(manifest, cue_list, landed, lengths, fps)
             planned_tasks = handoff.text_task_rows(manifest, task_list, planned_cues,
                                                   landed, lengths)
@@ -881,25 +889,33 @@ def verify_import(manifest_path: str, timeline_name: str | None = None, cues: bo
             # The cue rows above keep the project rate, because that is the rate
             # the build planned them at [audit 2026-09-12 R-6].
             try:
-                tl_fps = rapi.timeline_fps(project, timeline)
+                tl_fps, tl_fps_measured = rapi.timeline_fps(project, timeline), True
             except rapi.ResolveError:
-                tl_fps = fps
+                tl_fps, tl_fps_measured = fps, fps_measured
         # 0.9.0: what each portion should have laid, at the clip's OWN rate,
         # read off the media pool — the gate compares the timeline to this.
-        portions = None
+        portions = authored_cues = authored_tasks = None
         if tl_observed and any(handoff.has_portion(v) for v in manifest.get("videos") or []):
             videos = manifest.get("videos") or []
             vbin = rapi.find_bin(media_pool, (videos[0].get("bin") if videos else None) or "VIDEOS")
             pool = rapi.clips_by_filename(vbin) if vbin else {}
-            info = {n: (rapi.clip_fps(it), rapi.clip_duration_frames(it), rapi.clip_has_audio(it))
+            info = {n: (rapi.clip_fps(it), rapi.clip_duration_frames(it), rapi.clip_has_audio(it),
+                        rapi.media_id(it))
                     for n, it in pool.items()}
-            portions = handoff.portion_expectations(manifest, info, tl_fps)
+            # a template rate is not Resolve's: nothing is certified on it
+            portions = handoff.portion_expectations(manifest, info, tl_fps,
+                                                    timeline_fps_measured=tl_fps_measured)
+            # where a trimmed shot's cues and text tasks were WRITTEN to sit:
+            # the gate holds the built markers to it (ruling 6, round 1)
+            authored_cues, authored_tasks = handoff.authored_rows(
+                manifest, cue_list, task_list, landed, lengths, fps, portions, tl_fps)
         result = handoff.evaluate_verify(
             manifest, cue_list, observed, cues_expected=cues, text_tasks=task_list,
             planned_cues=planned_cues, planned_text_tasks=planned_tasks,
             stock_intent=handoff.stock_intent_note(manifest),
             sidecar_warnings=[w for w in (cue_warn, task_warn) if w],
             fps=tl_fps, portions=portions,
+            authored_cues=authored_cues, authored_text_tasks=authored_tasks,
         )
         # step (e): the verdict is WRITTEN beside the manifest, per clip by
         # generationId, so OSIDE's build door can read it back onto the row.

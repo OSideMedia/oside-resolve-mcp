@@ -626,7 +626,10 @@ def track_items(timeline, track_type: str, index: int, start: int | None = None,
 
     `left_offset` (0.9.0) adds each item's `leftOffset` — timeline frames of
     source before its in point, what proves a portion's TRIM landed and not
-    just its clip. Unreadable is None, and None never passes a trim row."""
+    just its clip — and its `mediaId`, the media-pool item it plays, so the
+    gate matches a clip's sound to its picture by WHAT they are, not by a
+    name two files can share (round 1). Unreadable is None, and None never
+    passes a trim row."""
     if start is None:
         start = int(timeline.GetStartFrame())
     out = []
@@ -644,8 +647,24 @@ def track_items(timeline, track_type: str, index: int, start: int | None = None,
                 row["leftOffset"] = int(round(float(it.GetLeftOffset())))
             except (AttributeError, TypeError, ValueError):
                 row["leftOffset"] = None
+            try:
+                row["mediaId"] = media_id(it.GetMediaPoolItem())
+            except (AttributeError, TypeError):
+                row["mediaId"] = None
         out.append(row)
     return out
+
+
+def media_id(item) -> str | None:
+    """A media-pool item's unique id (MediaPoolItem.GetUniqueId, vendor stub
+    on 21.x), None when there is no item or it will not say."""
+    if item is None:
+        return None
+    try:
+        uid = item.GetUniqueId()
+    except (AttributeError, TypeError):
+        return None
+    return uid if isinstance(uid, str) and uid else None
 
 
 def track_name(timeline, track_type: str, index: int) -> str:

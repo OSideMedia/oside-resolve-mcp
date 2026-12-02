@@ -116,7 +116,10 @@ is what stops an old reader laying a whole clip where a portion was chosen.
   take the director chose. It is turned into the clip's own frames at the
   clip's own rate (read off the media pool): the start rounds **up** and the
   exclusive end rounds **down**, so a frame only partly inside the portion is
-  never laid. At 24 fps, 1.01–3.0 s is item frames 25 up to (not including) 72.
+  never laid — exactly, with no slack that could move either end outward (an
+  NTSC clip ticks at 24000/1001, not the 23.976 Resolve shows). At 24 fps,
+  1.01–3.0 s is item frames 25 up to (not including) 72. A clip whose rate or
+  length Resolve will not report is refused, never trimmed on an estimate.
   The clip goes onto V1 trimmed to those frames, picture and its own sound
   together; the source file is untouched — the trim is an edit, not a cut
   file, and the editor can still open the handles. A portion that holds no
@@ -130,8 +133,13 @@ is what stops an old reader laying a whole clip where a portion was chosen.
   v1.1.
 
 Cues, text tasks and narration are **never moved, retimed or dropped to fit a
-portion**: they are laid from the trimmed shot's first frame exactly as before,
-and the gate names any cue that now runs past the end of its trimmed shot.
+portion**. They are laid from the trimmed shot's first frame at their written
+lengths, exactly as before. The gate reads the built markers back:
+- a cue that runs past the end of its trimmed shot is named;
+- a cue that would START past it is named, and the gate fails;
+- a text task the shorter shot leaves no room for is named.
+
+The build still never puts a line on the next shot's picture.
 
 ## Requirements
 
@@ -334,20 +342,32 @@ The full surface, with the behaviour each one guarantees.
    silently passing.
    **Portions and provisional footage (0.9.0)** — rows that appear only when
    the package carries them, so a v1 package's table is 0.8.3's:
-   - `V1 trim <clip>`, one per portion: the laid clip's in point (left offset)
-     and length against the portion's frames at the clip's own rate, ±1 frame
-     (a clip at another rate conforms by duration). An unreadable left offset,
-     or a clip rate the media pool would not report, FAILS — a trim nobody
-     could see, or could only estimate, is not certified.
-   - `A1 trim <clip>`: the clip's own sound starts with its picture and is
-     trimmed the same way, ±1 frame (advisory when the media pool will not say
-     whether the clip has sound).
-   - `V1 clips follow each other`: no gap, no overlap, and no drift that adds
-     up — every start within ±1 of where the intended lengths put it.
-   - `provisional footage marked`: each provisional shot's marker says its
-     kind in name and note, and names the shots in `detail`.
-   - `cues inside their trimmed shot` (advisory, never fails): each cue on a
-     trimmed shot that runs past its end, or could not be laid, by name.
+   - `V1 trim <clip>`, one per portion: the laid interval, from the in point (left
+     offset) to the exclusive out (left offset + length), against the portion's
+     interval in timeline frames. A clip at another rate conforms by duration. In,
+     out and length are each held to ±1 frame: the interval may sit a frame off as a
+     whole, but never gain a frame at one end. [25,74) against [24,72) fails.
+     - The clip must be the media-pool item the portion names.
+     - The row FAILS when the left offset is unreadable, when the clip's rate or
+       length was not reported, or when the timeline rate is the template's rather
+       than Resolve's. A trim nobody could see, or could only estimate, is not
+       certified.
+   - `A1 trim <clip>`: the SAME media-pool item's sound (matched by its unique id,
+     not its name) starts within ±1 of its picture and covers the same interval. A
+     clip the media pool will not describe (sound or not) is `unverified`. So is one
+     whose picture's trim is not certified. Unverified is a FAIL, never a pass.
+   - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up.
+     Every start is within ±1 of where the portions' read-back intervals put it. It
+     is never certified past an uncertified trim.
+   - `provisional footage marked`: each provisional shot's marker is still its Blue,
+     tagged shot marker. Its name is exactly as built (outcome, then the label), its
+     note starts with the label, and an unapproved take keeps its outcome line. The
+     row names the shots in `detail`.
+   - `cues on trimmed shots as written`: reads the BUILT markers. Each cue on a
+     trimmed shot must be at its written frame and written length. A cue omitted,
+     moved or retimed FAILS the row, named. It names, without failing, a cue that
+     keeps its length past the trimmed end and a text task the shorter shot left no
+     room for.
 
 5. `snapshot_timeline(out_path, timeline_name=None)` (0.7.0) — export a
    timeline (the current one by default) as **OTIO** to a NEW file, and return
@@ -599,7 +619,8 @@ appear in the tool's `error` field.
 | `manifest.videos[i].portion is on provisional footage` | a portion travels only with the shot's chosen take, never on stand-in footage | re-export; the studio drops the portion when the shot plays provisional footage |
 | `manifest.videos[i].provisional must be 'approved', 'unreviewed' or absent` | another word, a number or a list | the studio writes one of the two words, or leaves the key out |
 | `manifest.videos[i].portion … holds no whole frame of <clip> at its N fps` | the portion is shorter than one frame once its start rounds up and its end rounds down at the clip's own rate — refused before any timeline is made, dry run included. Offline the rate is only an estimate, so the plan WARNS instead | widen the portion in the studio, or clear it to lay the whole clip |
-| `manifest.videos[i].portion ends at … past the end of <clip> (N frames at R fps)` | the portion runs past the clip the media pool holds — a different file under the same name, or a portion set on another take | set the portion again in the studio and re-export |
+| `manifest.videos[i].portion ends at … past the end of <clip> (N frames at R fps)` | the portion's end, in seconds and before any rounding, is past the clip the media pool holds — a different file under the same name, or a portion set on another take | set the portion again in the studio and re-export |
+| `manifest.videos[i].portion cannot be laid: Resolve did not report the frame rate or length of <clip>` | the media pool would not give the clip's own rate or frame count, so its trim would be a guess — refused before any timeline is made; the dry run says `wouldBuild: false` with the same sentence (offline, where the pool was never asked, it lists it under `portionUnverifiable` and the build decides) | check the clip opens and plays in the Media Pool (relink it if offline), then build again |
 | `Manifest not found` / `Not an oside-davinci/v1 or v1.1 manifest` (0.8 and older: `Not an oside-davinci/v1 manifest`) | wrong path, or not a package this server understands — an older server says the second sentence for every v1.1 package, on purpose | point at the package's `manifest.json`; compare `resolve_status().capabilities.manifests`; a v1.1 package needs 0.9.0 or later |
 
 ## Contributing
