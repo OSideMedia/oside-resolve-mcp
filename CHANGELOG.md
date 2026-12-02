@@ -39,20 +39,24 @@ exporter half (OSIDE) lands after this reader is verified.
   note say `PROVISIONAL — APPROVED` or `PROVISIONAL — UNREVIEWED`; the outcome stays.
   `marker_names_shot` accepts a superset of what it accepted, proven against 0.8.3's
   own function on a corpus.
-- **The gate reads the trim back.** `track_items` reads each item's left offset and
-  the media-pool item it plays (`GetUniqueId`). A package with portions gets these rows:
-  - `V1 trim <clip>`: the laid interval against the portion's, in timeline frames. In
-    point, exclusive out and length are each within ±1, so the interval may sit a
-    frame off as a whole but never gain frames at one end. The clip must be the
-    expected media-pool item. Nothing is certified on an estimated clip rate, an
-    unread length, the template's timeline rate or an unreadable offset.
+- **The gate reads the trim back.** `track_items` reads each item's left offset, the
+  source frames it plays (`GetSourceStartFrame`, `GetSourceEndFrame`) and the
+  media-pool item it plays (`GetUniqueId`). A package with portions gets these rows:
+  - `V1 trim <clip>`: the source frames Resolve reports, against the portion's item
+    frames [startFrame, endFrame). The start is exact and the end never past
+    endFrame. One frame short at the end passes only where the clip's and the
+    timeline's rates differ: Resolve's conformance loss, named in the row
+    (`conformanceLoss`). Any other shortfall fails, and so does a laid length that
+    cannot hold the source frames (a retime). The clip must be the expected
+    media-pool item. Nothing is certified on an estimated clip rate, an unread
+    length, the template's timeline rate or unreadable source frames.
   - `A1 trim <clip>`: the same media-pool item's sound, from its picture's frame,
-    playing exactly the picture's source frames (picture-to-sound offset zero). A
-    clip the pool will not describe, or whose picture's trim did not pass, is
-    `unverified`, and that is a failure, never a pass.
+    for its length, playing exactly the source frames reported for the picture
+    (picture-to-sound offset zero). A clip the pool will not describe, or whose
+    picture's trim did not pass, is `unverified`, and that is a failure, never a pass.
   - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up,
-    measured on the read-back intervals. It is never certified past an uncertified
-    trim.
+    measured against the plan's conformed, floored lengths. It is never certified
+    past an uncertified trim.
   - `provisional footage marked`: Blue, the tag, the exact name, the label line and
     the outcome line.
   - `cues on trimmed shots as written`: reads the BUILT markers inside each trimmed
@@ -77,6 +81,22 @@ exporter half (OSIDE) lands after this reader is verified.
   (`place_sfx`), which they had left out since 0.7.0. The self-test section names
   the 21.1 tail mode the fake reproduces, and the `place_sfx` mutation harness.
 
+### Fixed in review — round 4 (owner terms 86, FLOWTEST 2026-12-01)
+
+- On Resolve 21.2, a 24 fps clip trimmed to [25,72) on the 23.976 template laid
+  46 frames long, playing source frames 25..71. V1 and A1 were identical. Every
+  whole 24 fps clip there also lost one frame (120 → 119). The `V1 trim` row
+  converted the portion to timeline frames and failed it ("exclusive out -1.928
+  frame(s)"), so A1 and the follow-on row were never verified. The row now judges
+  the source frames Resolve reports and names the one-frame conformance loss.
+  Excluded footage at either end, a lost start frame, a shortfall of two frames,
+  any shortfall at equal rates, a retimed length and unreadable source frames all
+  still fail.
+- The follow-on row added the unrounded conformed length (46.953) per portion, so
+  two such portions laid exactly as planned would have read as drift. It now adds
+  the plan's floored length, the one the build placed every marker and cue by.
+  Drift beyond ±1 still fails.
+
 ### Unchanged on purpose
 
 - **A v1 package builds as 0.8.3 built it.** `tests/fixtures/golden/v1-fixture-0.8.3.json`
@@ -86,18 +106,19 @@ exporter half (OSIDE) lands after this reader is verified.
 
 ### Not yet measured
 
-- That Resolve lays a clip-info append with no `recordFrame` at the V1 tail, and trims
-  the clip's own sound on A1 with the picture (ruling 6). The fake assumes both; the
-  `V1 clips follow each other` and `A1 trim` rows read them back on a real build. The
-  FLOWTEST check measures them.
-- How a TRIMMED clip at another rate conforms (24 fps on 23.976). The gate holds it to
-  the exact conformed interval ±1, an assumption measured only for audio.
+- Measured on 21.2 by FLOWTEST, 2026-12-01, and no longer assumed: a clip-info
+  append with no `recordFrame` lands at the V1 tail, and the clip's own sound lands
+  on A1 trimmed exactly like the picture (the same start, length, left offset and
+  source frames). A trimmed 24 fps clip on 23.976 lays the
+  floored conformed length and drops its last source frame. The fake still lays a
+  24 fps clip on 23.976 frame for frame; the gate's own test holds the measured
+  read-back.
+- Other rate pairs (25 on 24, 30 on 23.976): the gate accepts at most the one-frame
+  loss measured above and fails anything more.
 - A cue written to start past a trimmed shot's end is still not laid, so it never
   sits on the next shot's picture. The gate fails with `handoff incomplete` and
   carries the line for editorial resolution — accepted by the owner for now
   (2026-12-01): no placement is invented.
-- How Resolve reports a linked sound's left offset on A1 (the `A1 trim` row now
-  holds it to its picture's exactly).
 
 ## 0.8.3 — 2026-10-31
 

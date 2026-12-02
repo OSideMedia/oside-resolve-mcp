@@ -49,9 +49,10 @@ class FakeItem:
     Before this the fake had no SetCDL and no versions at all, so apply_look's
     impure half had never been exercised by anything.
     """
-    def __init__(self, name, start, duration, left_offset=0, media=None, embedded=False):
+    def __init__(self, name, start, duration, left_offset=0, media=None, embedded=False, source=None):
         self._n, self._s, self._d = name, start, duration
         self._left, self._media, self._embedded = left_offset, media, embedded
+        self._source = source
         self._versions = {"Version 1": None}
         self._current = "Version 1"
 
@@ -69,6 +70,17 @@ class FakeItem:
         21.1.1: a 25 fps item trimmed from item frame 5 on a 60 fps timeline
         answers 12)."""
         return float(self._left)
+
+    def GetSourceStartFrame(self):
+        """The first source frame it plays (vendor stub, TimelineItem); an
+        untrimmed fake item plays from its left offset."""
+        return self._source[0] if self._source else int(self._left)
+
+    def GetSourceEndFrame(self):
+        """The EXCLUSIVE end of the source frames it plays — FLOWTEST
+        2026-12-01 on 21.2: a whole 120-frame clip laid 119 long reads 0..119,
+        a [25,72) trim of a clip at its timeline's rate reads 25..72."""
+        return self._source[1] if self._source else int(self._left) + int(self._d)
 
     def GetMediaPoolItem(self):
         return self._media
@@ -389,15 +401,21 @@ class FakeMediaPool:
                     start = max((x.GetStart() + x.GetDuration() for x in tl._tracks.get(track, [])),
                                 default=tl.GetStartFrame())
                 left = 0
+                source = None
                 if "endFrame" in it:
                     left = it.get("startFrame", 0)
                     length = it["endFrame"] - left  # endFrame exclusive, as Resolve does it
+                    source = (left, it["endFrame"])
                     # a mismatched source rate conforms by DURATION and floors
                     # (anti-pattern 7) — only when the timeline states its rate
                     src = float(clip.GetClipProperty("FPS") or 0)
                     if tl._fps and src and abs(src - float(tl._fps)) >= 0.05:
                         k = float(tl._fps) / src
                         length, left = max(1, int(length * k)), int(left * k)
+                        # Resolve reports the source frames the conformed
+                        # length holds (FLOWTEST 2026-12-01: 46 at 24 fps on
+                        # 23.976 from 25 reads 25..71)
+                        source = (source[0], source[0] + int(length / k + 1e-9))
                 else:
                     length = rapi.clip_duration_frames(clip)
                 lane = tl._tracks.setdefault(track, [])
@@ -412,13 +430,13 @@ class FakeMediaPool:
                 if any(x.GetStart() == start for x in lane):
                     out.append(_RemoteObject())   # truthy — and nothing placed
                     continue
-                item = FakeItem(clip.GetName(), start, length, left, clip)
+                item = FakeItem(clip.GetName(), start, length, left, clip, source=source)
                 lane.append(item)
                 out.append(item)
                 if (kind == "video" and "mediaType" not in it
                         and clip.GetClipProperty("Type") == "Video + Audio"):
                     tl._tracks[("audio", 1)].append(FakeItem(clip.GetName(), start, length, left, clip,
-                                                             embedded=True))
+                                                             embedded=True, source=source))
             else:
                 # a plain append lands at the tail of the track its media type owns
                 audio_only = it.GetClipProperty("Type") == "Audio"
@@ -883,9 +901,14 @@ def test_observe_timeline_and_range_markers_with_fakes():
     # 0.9.0: every item now carries its left offset (a portion's trim is read
     # back from it) and the media-pool item it plays (None: these fakes play
     # none); FakeItem's default offset is 0, an untrimmed clip
-    assert obs["v1"] == [{"name": "a.mp4", "start": 0, "duration": 50, "leftOffset": 0, "mediaId": None},
-                         {"name": "b.mp4", "start": 50, "duration": 30, "leftOffset": 0, "mediaId": None}]
-    assert obs["a1"] == [{"name": "vo.mp3", "start": 50, "duration": 20, "leftOffset": 0, "mediaId": None}]
+    # round 4: and the source frames it plays, [sourceStartFrame,
+    # sourceEndFrame) — a whole fake item plays [0, its length)
+    assert obs["v1"] == [{"name": "a.mp4", "start": 0, "duration": 50, "leftOffset": 0, "sourceStartFrame": 0,
+                          "sourceEndFrame": 50, "mediaId": None},
+                         {"name": "b.mp4", "start": 50, "duration": 30, "leftOffset": 0, "sourceStartFrame": 0,
+                          "sourceEndFrame": 30, "mediaId": None}]
+    assert obs["a1"] == [{"name": "vo.mp3", "start": 50, "duration": 20, "leftOffset": 0, "sourceStartFrame": 0,
+                          "sourceEndFrame": 20, "mediaId": None}]
     assert obs["markers"][0]["customData"] == rapi.SHOT_TAG
     # cue markers: one collides with the shot-2 marker at 50 → nudged forward;
     # one has no frame → reported skipped, never dropped silently
@@ -5142,32 +5165,32 @@ def test_a_portion_is_laid_trimmed_with_its_sound_and_read_back_by_the_gate():
         rows = {c["check"]: c for c in ver["checks"]}
         assert ver["overall"] == "PASS", [c for c in ver["checks"] if not c["pass"]]
         trim = rows["V1 trim scene01_shot2.mp4"]
-        # the interval in timeline frames, unrounded: item [25,72) × 23.976/24
-        assert trim["pass"] and trim["expected"] == {"in": 24.975, "out": 71.928}, trim
-        assert trim["found"] == {"in": 25, "out": 72} and (trim["startFrame"], trim["endFrame"]) == (25, 72)
+        # round 4: judged on the SOURCE frames Resolve reports, item [25,72)
+        assert trim["pass"] and trim["expected"] == {"sourceStart": 25, "sourceEnd": 72}, trim
+        assert trim["found"] == {"sourceStart": 25, "sourceEnd": 72} and (trim["startFrame"], trim["endFrame"]) == (25, 72)
         assert rows["A1 trim scene01_shot2.mp4"]["pass"] and rows["V1 clips follow each other"]["pass"]
         # the pinned VO and every marker sit on the TRIMMED layout
         assert {f for f, m in tl.GetMarkers().items() if m["customData"] == rapi.SHOT_TAG} == {0, 120, 167}
 
         # LAID WHOLE — what 0.8.3 does with this package's portion
         sh2, sh3 = tl.GetItemListInTrack("video", 1)[1:]
-        sh2._left, sh2._d, sh3._s = 0, 96, sh3._s + 49
+        sh2._left, sh2._d, sh2._source, sh3._s = 0, 96, (0, 96), sh3._s + 49
         whole = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
         assert not whole["V1 trim scene01_shot2.mp4"]["pass"], whole["V1 trim scene01_shot2.mp4"]
-        assert whole["V1 trim scene01_shot2.mp4"]["found"] == {"in": 0, "out": 96}
-        sh2._left, sh2._d, sh3._s = 25, 47, sh3._s - 49
+        assert whole["V1 trim scene01_shot2.mp4"]["found"] == {"sourceStart": 0, "sourceEnd": 96}
+        sh2._left, sh2._d, sh2._source, sh3._s = 25, 47, (25, 72), sh3._s - 49
 
         # its SOUND laid whole under a trimmed picture: ruling 6 broken
         snd = tl.GetItemListInTrack("audio", 1)[1]
-        snd._left, snd._d = 0, 96
+        snd._left, snd._d, snd._source = 0, 96, (0, 96)
         out = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
         assert not out["A1 trim scene01_shot2.mp4"]["pass"] and out["V1 trim scene01_shot2.mp4"]["pass"]
         # the right LENGTH of sound from the wrong place (its head, not the
         # portion's): out of sync with the picture
-        snd._left, snd._d = 0, 47
+        snd._left, snd._d, snd._source = 0, 47, (0, 47)
         out = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
         assert not out["A1 trim scene01_shot2.mp4"]["pass"], out["A1 trim scene01_shot2.mp4"]
-        snd._left, snd._d = 25, 47
+        snd._left, snd._d, snd._source = 25, 47, (25, 72)
         # a timeline rate Resolve would not give: the gate falls back to the
         # TEMPLATE's for its arithmetic, and certifies nothing on it (round 1:
         # 0.9.0 passed this read-back on the template rate)
@@ -5177,10 +5200,12 @@ def test_a_portion_is_laid_trimmed_with_its_sound_and_read_back_by_the_gate():
         assert "template" in tmpl["V1 trim scene01_shot2.mp4"]["detail"]
         assert not tmpl["V1 clips follow each other"]["pass"] and not tmpl["A1 trim scene01_shot2.mp4"]["pass"]
         project._fps = "23.976"
-        # an unreadable left offset certifies nothing
-        sh2.GetLeftOffset = lambda subframe_precision=False: None
+        # an unreadable source frame certifies nothing (round 4: never a
+        # conversion of the timeline offset in its place)
+        sh2.GetSourceEndFrame = lambda: None
         blind = {c["check"]: c for c in server.verify_import(path, "EDIT 01")["checks"]}
         assert not blind["V1 trim scene01_shot2.mp4"]["pass"], blind["V1 trim scene01_shot2.mp4"]
+        assert "source frames unreadable" in blind["V1 trim scene01_shot2.mp4"]["detail"]
     finally:
         restore()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -5189,8 +5214,8 @@ def test_a_portion_is_laid_trimmed_with_its_sound_and_read_back_by_the_gate():
 def test_clip_starts_follow_each_other_with_no_gap_overlap_or_accumulated_drift():
     """Ruling 1's second half. ±1 frame per trimmed clip is conformance; ±1 on
     every clip ADDED UP is drift, and it fails — as do a gap and an overlap.
-    The trim rows alone cannot see any of these: each clip's own length is
-    within its tolerance in every case below."""
+    The trim rows alone cannot see any of these: each clip plays its intended
+    source frames and its own length is within its ±1 in every case below."""
     manifest = {"kind": "cinematic", "videos": [
         {"file": f"videos/s{i}.mp4", "sceneIndex": 1, "shotNumber": str(i), "portion": {"start": 0, "end": 2}}
         for i in range(1, 5)]}
@@ -5202,7 +5227,8 @@ def test_clip_starts_follow_each_other_with_no_gap_overlap_or_accumulated_drift(
         cursor, v1 = 0, []
         for i, n in enumerate(lengths, 1):
             s = cursor if starts is None else starts[i - 1]
-            v1.append({"name": f"s{i}.mp4", "start": s, "duration": n, "leftOffset": 0, "mediaId": f"id{i}"})
+            v1.append({"name": f"s{i}.mp4", "start": s, "duration": n, "leftOffset": 0, "mediaId": f"id{i}",
+                       "sourceStartFrame": 0, "sourceEndFrame": 48})   # the intended source frames
             cursor = s + n
         obs = {"binVideos": {f"s{i}.mp4" for i in range(1, 5)}, "binAudio": set(),
                "timeline": {"name": "T", "v1": v1, "a1": [], "markers": {}, "audioTracks": []}}
@@ -5254,27 +5280,137 @@ def _one_portion_gate(v1_item, a1_items=(), has_audio=True, media="id2"):
 
 
 def test_a_trim_is_held_as_a_whole_interval_never_as_two_loose_ends():
-    """Round 1 (Codex 2026-12-01): ruling 1's ±1 is conformance of the WHOLE
-    interval. 0.9.0 held the left offset and the length ±1 each, so [25,74)
-    passed for [24,72) — an exclusive out two frames late, two frames of
-    footage the director cut. In, out and length are each held to ±1 now."""
-    def trim(left, length):
-        return _one_portion_gate({"name": "s2.mp4", "start": 0, "duration": length, "leftOffset": left,
-                                  "mediaId": "id2"}, has_audio=False)["V1 trim s2.mp4"]
-    for left, length, ok in [(24, 48, True), (25, 48, True), (23, 48, True),   # exact; a whole-frame shift
-                             (24, 47, True), (24, 49, True),                   # one end a frame off
-                             (25, 49, False),                                   # [25,74): out +2
-                             (23, 50, False),                                   # [23,73): length +2
-                             (26, 46, False)]:                                  # [26,72): in +2
-        row = trim(left, length)
-        assert row["pass"] is ok, (left, length, row)
-    row = trim(25, 49)
-    assert row["expected"] == {"in": 24, "out": 72} and row["found"] == {"in": 25, "out": 74}, row
-    assert "exclusive out +2 frame(s)" in row["detail"], row["detail"]
+    """Round 1 (Codex 2026-12-01): 0.9.0 held the left offset and the length
+    ±1 each, so [25,74) passed for [24,72) — an exclusive out two frames late,
+    two frames of footage the director cut. Round 4 (owner terms 86): the
+    interval is the SOURCE frames Resolve reports, start exact and end never
+    past; at the timeline's own rate no frame may be missing either, and the
+    laid length must hold them (±1)."""
+    def trim(src_start, src_end, length=None):
+        return _one_portion_gate({"name": "s2.mp4", "start": 0, "duration": length or src_end - src_start,
+                                  "leftOffset": src_start, "mediaId": "id2", "sourceStartFrame": src_start,
+                                  "sourceEndFrame": src_end}, has_audio=False)["V1 trim s2.mp4"]
+    for src, ok in [((24, 72), True),                       # exact
+                    ((25, 73), False), ((23, 71), False),   # a whole-frame shift: footage out, footage in
+                    ((24, 71), False), ((24, 73), False),   # one end a frame off, at equal rates
+                    ((25, 74), False), ((23, 73), False), ((26, 72), False)]:
+        row = trim(*src)
+        assert row["pass"] is ok, (src, row)
+    row = trim(25, 74)
+    assert row["expected"] == {"sourceStart": 24, "sourceEnd": 72}, row
+    assert row["found"] == {"sourceStart": 25, "sourceEnd": 74}, row
+    assert row["detail"] == ("source starts at frame 25, not 24 — intended frame 24 lost, source runs to frame "
+                             "74 (exclusive), past 72 — excluded frames 72–73 laid"), row["detail"]
+    # the right source frames at a length they cannot fill: a retime
+    assert trim(24, 72, 49)["pass"] and not trim(24, 72, 50)["pass"]
+    assert "a retime" in trim(24, 72, 50)["detail"]
     # a clip of the same NAME playing another media-pool item is not the trim
     other = _one_portion_gate({"name": "s2.mp4", "start": 0, "duration": 48, "leftOffset": 24,
-                               "mediaId": "someone-else"}, has_audio=False)["V1 trim s2.mp4"]
+                               "mediaId": "someone-else", "sourceStartFrame": 24, "sourceEndFrame": 72},
+                              has_audio=False)["V1 trim s2.mp4"]
     assert not other["pass"] and "different media-pool item" in other["detail"], other
+
+
+def _flowtest_a_gate(shot2=None, timeline_fps=23.976, item_fps=24.0, sound=None):
+    """FLOWTEST (a), read back off Resolve 21.2 on 2026-12-01 (scratch
+    p5-flowtest/outputs/a-readback.json): three 24 fps clips on the 23.976
+    template, shot 2 sent startFrame 25 endFrame 72. Resolve laid V1 and A1
+    identically — start 119, duration 46, leftOffset 24, source 25..71 — and
+    every whole 24 fps clip one frame short (120 -> 119, 200 -> 199).
+    `shot2` overrides fields of shot 2's V1 item (A1 follows unless `sound`
+    is given). Returns the gate rows by name."""
+    manifest = {"kind": "cinematic", "videos": [
+        {"file": "videos/scene01_shot1A.mp4", "sceneIndex": 1, "shotNumber": "1A"},
+        {"file": "videos/scene01_shot2.mp4", "sceneIndex": 1, "shotNumber": "2",
+         "portion": {"start": 1.01, "end": 3.0}},
+        {"file": "videos/scene02_shot1.mp4", "sceneIndex": 2, "shotNumber": "1"}]}
+    portions = handoff.portion_expectations(
+        manifest, {"scene01_shot2.mp4": (item_fps, 96, True, "65a68fba")}, timeline_fps)
+    v1 = [{"name": "scene01_shot1A.mp4", "start": 0, "duration": 119, "leftOffset": 0, "mediaId": "b06d69ee",
+           "sourceStartFrame": 0, "sourceEndFrame": 119},
+          {"name": "scene01_shot2.mp4", "start": 119, "duration": 46, "leftOffset": 24, "mediaId": "65a68fba",
+           "sourceStartFrame": 25, "sourceEndFrame": 71, **(shot2 or {})},
+          {"name": "scene02_shot1.mp4", "start": 165, "duration": 199, "leftOffset": 0, "mediaId": "ccd12ec5",
+           "sourceStartFrame": 0, "sourceEndFrame": 199}]
+    a1 = [dict(x) for x in v1]
+    if sound is not None:
+        a1[1].update(sound)
+    obs = {"binVideos": {x["name"] for x in v1}, "binAudio": set(),
+           "timeline": {"name": "EDIT 01", "v1": v1, "a1": a1, "markers": {},
+                        "audioTracks": [{"index": 1, "name": "A1", "items": a1}]}}
+    out = handoff.evaluate_verify(manifest, [], obs, cues_expected=False, portions=portions)
+    return {c["check"]: c for c in out["checks"]}
+
+
+def test_a_trim_is_judged_on_the_source_frames_resolve_reports():
+    """Round 4 (owner terms 86, FLOWTEST 2026-12-01). The V1 trim row judged
+    the portion in TIMELINE frames, and Resolve's real lay of (a) failed it
+    ("exclusive out -1.928") though Resolve chose exactly the intended source
+    frames but one: it reports source 25..71 (exclusive end, as its whole
+    clips show: 0..119 for a 120-frame clip laid 119 long) for [25,72).
+
+    The row now reads the SOURCE frames Resolve reports: the start exactly,
+    the end never past endFrame, and a one-frame shortfall accepted only where
+    the rates differ — Resolve's conformance loss, the same one whole clips
+    show — and NAMED. Anything else fails; unreadable source frames fail."""
+    rows = _flowtest_a_gate()
+    trim = rows["V1 trim scene01_shot2.mp4"]
+    assert trim["pass"], trim
+    assert trim["expected"] == {"sourceStart": 25, "sourceEnd": 72}, trim
+    assert trim["found"] == {"sourceStart": 25, "sourceEnd": 71}, trim
+    assert trim["detail"] == ("Resolve conformance dropped source frame 71 (one frame) — the same loss whole "
+                              "clips show at 24 fps on a 23.976 fps timeline"), trim
+    assert trim["conformanceLoss"] == [71], trim
+    assert rows["A1 trim scene01_shot2.mp4"]["pass"], rows["A1 trim scene01_shot2.mp4"]
+    assert rows["V1 clips follow each other"]["pass"], rows["V1 clips follow each other"]
+    # excluded footage at the head or the tail, or more than the conformance
+    # frame lost, or a lost frame where the rates are the same: FAIL, named
+    for shot2, fps, want in [
+        ({"sourceStartFrame": 24}, 23.976, "source starts at frame 24, not 25 — excluded frame 24 laid"),
+        ({"sourceStartFrame": 26}, 23.976, "source starts at frame 26, not 25 — intended frame 25 lost"),
+        ({"sourceEndFrame": 73}, 23.976, "source runs to frame 73 (exclusive), past 72 — excluded frame 72 laid"),
+        ({"sourceEndFrame": 70}, 23.976, "source stops at frame 70 (exclusive), 2 frames short of 72 — "
+                                         "intended frames 70–71 lost"),
+        ({"sourceEndFrame": 71, "duration": 46}, 24.0, "source stops at frame 71 (exclusive), 1 frame short of "
+                                                        "72 — intended frame 71 lost; the rates are the same, so "
+                                                        "this is no conformance loss"),
+        ({"sourceStartFrame": None}, 23.976, "source frames unreadable"),
+        ({"sourceEndFrame": None}, 23.976, "source frames unreadable"),
+    ]:
+        rows = _flowtest_a_gate(shot2, timeline_fps=fps)
+        trim = rows["V1 trim scene01_shot2.mp4"]
+        assert not trim["pass"] and want in trim["detail"], (shot2, fps, trim)
+        assert not rows["A1 trim scene01_shot2.mp4"]["pass"], (shot2, rows["A1 trim scene01_shot2.mp4"])
+    # the right source frames laid at a length they cannot fill: a retime
+    rows = _flowtest_a_gate({"duration": 60})
+    assert not rows["V1 trim scene01_shot2.mp4"]["pass"], rows["V1 trim scene01_shot2.mp4"]
+    # native sound still held to its picture exactly, source frames included
+    rows = _flowtest_a_gate(sound={"sourceEndFrame": 72})
+    assert rows["V1 trim scene01_shot2.mp4"]["pass"] and not rows["A1 trim scene01_shot2.mp4"]["pass"]
+    # three 24 fps portions on 23.976, each a frame short as Resolve lays them,
+    # do not add up to drift: placement follows the plan's floored lengths,
+    # which match Resolve's measured lay (the unrounded 46.953 read -1.906)
+    manifest = {"kind": "cinematic", "videos": [
+        {"file": f"videos/p{i}.mp4", "sceneIndex": 1, "shotNumber": str(i), "portion": {"start": 1.01, "end": 3.0}}
+        for i in range(1, 4)]}
+    portions = handoff.portion_expectations(manifest, {f"p{i}.mp4": (24.0, 96, False, f"id{i}") for i in range(1, 4)},
+                                            23.976)
+    v1 = [{"name": f"p{i}.mp4", "start": 46 * (i - 1), "duration": 46, "leftOffset": 24, "mediaId": f"id{i}",
+           "sourceStartFrame": 25, "sourceEndFrame": 71} for i in range(1, 4)]
+    obs = {"binVideos": {x["name"] for x in v1}, "binAudio": set(),
+           "timeline": {"name": "T", "v1": v1, "a1": [], "markers": {}, "audioTracks": []}}
+    rows = {c["check"]: c for c in handoff.evaluate_verify(manifest, [], obs, cues_expected=False,
+                                                            portions=portions)["checks"]}
+    assert rows["V1 clips follow each other"]["pass"], rows["V1 clips follow each other"]
+    # each laid a frame shorter still: every trim within its ±1, the starts
+    # -1 then -2 from the plan — accumulating drift, and it fails
+    for i, x in enumerate(v1):
+        x["start"], x["duration"] = 45 * i, 45
+    rows = {c["check"]: c for c in handoff.evaluate_verify(manifest, [], obs, cues_expected=False,
+                                                            portions=portions)["checks"]}
+    assert all(rows[f"V1 trim p{i}.mp4"]["pass"] for i in range(1, 4)), rows
+    follow = rows["V1 clips follow each other"]
+    assert not follow["pass"] and any("p3.mp4 starts at 90, -2" in p for p in follow["problems"]), follow
 
 
 def test_a_portions_own_sound_is_matched_by_what_it_plays_and_never_passes_unknown():
@@ -5282,7 +5418,8 @@ def test_a_portions_own_sound_is_matched_by_what_it_plays_and_never_passes_unkno
     as ADVISORY when the pool would not say whether the clip has sound,
     matched the sound by NAME, demanded an exact start where the runbook
     says ±1, and could pass while the picture's own trim failed."""
-    pic = {"name": "s2.mp4", "start": 0, "duration": 48, "leftOffset": 24, "mediaId": "id2"}
+    pic = {"name": "s2.mp4", "start": 0, "duration": 48, "leftOffset": 24, "mediaId": "id2",
+           "sourceStartFrame": 24, "sourceEndFrame": 72}
     snd = dict(pic)
     rows = _one_portion_gate(pic, [snd])
     assert rows["A1 trim s2.mp4"]["pass"] and rows["V1 trim s2.mp4"]["pass"], rows["A1 trim s2.mp4"]
@@ -5298,24 +5435,22 @@ def test_a_portions_own_sound_is_matched_by_what_it_plays_and_never_passes_unkno
     # Round 2 (Codex 2026-12-01): SYNC IS PICTURE TO SOUND, exactly. The sound
     # must start on its picture's frame and play the picture's own source
     # frames; ±1 against the request let them drift two frames apart.
-    for drift in ({"start": 1}, {"start": 2}, {"leftOffset": 25}, {"duration": 47}, {"leftOffset": 0}):
+    # Round 4: the picture's source frames are the ones Resolve REPORTS, and
+    # the sound must report the same ones, for the same length.
+    for drift in ({"start": 1}, {"start": 2}, {"sourceStartFrame": 25}, {"duration": 47},
+                  {"sourceStartFrame": 0}, {"sourceEndFrame": 71}, {"sourceEndFrame": None}):
         row = _one_portion_gate(pic, [{**snd, **drift}])["A1 trim s2.mp4"]
         assert not row["pass"], (drift, row)
-    # V1 [23,71) passes (the interval a frame off as a whole) and A1 [25,73)
-    # is within ±1 of the request too, at the same timeline start — but the
-    # sound plays two source frames after its picture
-    rows = _one_portion_gate({**pic, "leftOffset": 23}, [{**snd, "leftOffset": 25}])
+    # the picture exactly right, its sound two source frames after it
+    rows = _one_portion_gate(pic, [{**snd, "sourceStartFrame": 26, "sourceEndFrame": 74}])
     assert rows["V1 trim s2.mp4"]["pass"] and not rows["A1 trim s2.mp4"]["pass"], rows["A1 trim s2.mp4"]
     assert "picture-to-sound offset +2" in rows["A1 trim s2.mp4"]["detail"], rows["A1 trim s2.mp4"]
-    # …and the same shift on both stays in sync
-    rows = _one_portion_gate({**pic, "leftOffset": 23}, [{**snd, "leftOffset": 23}])
-    assert rows["V1 trim s2.mp4"]["pass"] and rows["A1 trim s2.mp4"]["pass"], rows["A1 trim s2.mp4"]
     # a picture whose trim FAILED certifies no sound, however right the sound
     # looks against the request (round 1 expected a pass here)
-    rows = _one_portion_gate({**pic, "leftOffset": 26, "duration": 46}, [{**snd, "leftOffset": 24}])
+    rows = _one_portion_gate({**pic, "sourceStartFrame": 26, "duration": 46}, [snd])
     assert not rows["V1 trim s2.mp4"]["pass"] and not rows["A1 trim s2.mp4"]["pass"], rows
     assert rows["A1 trim s2.mp4"]["unverified"], rows["A1 trim s2.mp4"]
-    rows = _one_portion_gate({**pic, "leftOffset": None}, [snd])
+    rows = _one_portion_gate({**pic, "sourceStartFrame": None}, [snd])
     assert not rows["A1 trim s2.mp4"]["pass"] and rows["A1 trim s2.mp4"]["unverified"], rows["A1 trim s2.mp4"]
 
 

@@ -547,7 +547,7 @@ def portion_row(index: int, manifest: dict, v: dict, item_fps: float | None, ite
     row = {"shot": display_name(manifest, v), "file": _basename(v.get("file")),
            "start": p["start"], "end": p["end"], "startFrame": s, "endFrame": e,
            "itemFps": rate, "itemFpsSource": "estimate (timeline rate)" if estimated else rate_source,
-           "itemFrames": item_frames, **lay}
+           "itemFrames": item_frames, "timelineFps": float(timeline_fps), **lay}
     if not timeline_fps_measured:
         row["timelineFpsSource"] = "not read off the timeline"
     if media_id is not None:
@@ -1264,8 +1264,9 @@ def _uncertified(r: dict, it: dict | None) -> str | None:
         return "the timeline's frame rate was not read off Resolve (the template's was used), so the laid interval is an estimate"
     if it is None:
         return "not on V1"
-    if it.get("leftOffset") is None:
-        return "left offset unreadable"
+    if it.get("sourceStartFrame") is None or it.get("sourceEndFrame") is None:
+        return ("source frames unreadable — Resolve did not report which source frames it laid, and a trim "
+                "is never certified on a conversion (round 4)")
     if r.get("mediaId") is None or it.get("mediaId") is None:
         return "which media-pool item the clip on V1 plays could not be read"
     if it["mediaId"] != r["mediaId"]:
@@ -1273,17 +1274,50 @@ def _uncertified(r: dict, it: dict | None) -> str | None:
     return None
 
 
-def _interval_misses(want_in: float, want_out: float, got_in: int, got_out: int, tol: int) -> list[str]:
-    """Ruling 1's ±1 is CONFORMANCE OF THE WHOLE INTERVAL: the laid interval
-    may sit a frame off as a whole — its in point, its exclusive out AND its
-    length each within ±tol. Two independent ±1s on offset and length let
-    [25,74) pass for [24,72): an out two frames late (round 1)."""
-    out = []
-    for what, d in (("in point", got_in - want_in), ("exclusive out", got_out - want_out),
-                    ("length", (got_out - got_in) - (want_out - want_in))):
-        if abs(round(d, 6)) > tol:
-            out.append(f"{what} {round(d, 3):+g} frame(s)")
-    return out
+def _frames(a: int, b: int) -> str:
+    """Item frames [a, b) in words: "frame 71", "frames 70–71"."""
+    return f"frame {a}" if b - a == 1 else f"frames {a}–{b - 1}"
+
+
+def _source_misses(r: dict, it: dict, tol: int) -> tuple[list[str], list[int]]:
+    """Round 4 (owner terms 86, FLOWTEST 2026-12-01): a trim is judged on the
+    SOURCE frames Resolve reports it laid — sourceStartFrame and the EXCLUSIVE
+    sourceEndFrame (a whole 120-frame clip reads 0..119 laid 119 long, a trim
+    of [25,72) at the same rate as its timeline reads 25..72) — against the
+    intended [startFrame, endFrame). Returns (misses, conformance loss).
+
+    The start must be exact: no excluded footage at the head, no intended
+    frame lost. The end never past endFrame: no excluded footage at the tail.
+    A shortfall of ONE frame at the end is Resolve's conformance loss, accepted
+    and named, only where the clip's rate and the timeline's differ — a 24 fps
+    clip on 23.976 loses its last frame exactly as whole clips do (120 -> 119);
+    at equal rates, or two frames short, intended footage is lost and it fails.
+    The laid length must hold those source frames at these rates (±tol): a
+    length they cannot fill is a retime."""
+    s, e = int(r["startFrame"]), int(r["endFrame"])
+    gs, ge = int(it["sourceStartFrame"]), int(it["sourceEndFrame"])
+    differ = abs(float(r["itemFps"]) - float(r["timelineFps"])) >= _PORTION_SAME_RATE
+    misses, loss = [], []
+    if gs < s:
+        misses.append(f"source starts at frame {gs}, not {s} — excluded {_frames(gs, s)} laid")
+    elif gs > s:
+        misses.append(f"source starts at frame {gs}, not {s} — intended {_frames(s, gs)} lost")
+    if ge > e:
+        misses.append(f"source runs to frame {ge} (exclusive), past {e} — excluded {_frames(e, ge)} laid")
+    elif ge < e:
+        short = e - ge
+        if short == 1 and differ:
+            loss = [ge]
+        else:
+            misses.append(f"source stops at frame {ge} (exclusive), {short} frame{'s' if short > 1 else ''} short "
+                          f"of {e} — intended {_frames(ge, e)} lost"
+                          + ("; the rates are the same, so this is no conformance loss" if short == 1 else ""))
+    k = _exact_rate(r["timelineFps"]) / _exact_rate(r["itemFps"]) if differ else Fraction(1)
+    held = (ge - gs) * k
+    if abs(round(float(int(it["duration"]) - held), 6)) > tol:
+        misses.append(f"laid {int(it['duration'])} timeline frame(s) long for {ge - gs} source frame(s) — "
+                      f"{round(float(held), 3):g} ±{tol} at these rates (a retime)")
+    return misses, loss
 
 
 def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portions: list | None) -> None:
@@ -1291,19 +1325,24 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
     manifest. Added only for a package carrying portions, so a v1 gate is the
     0.8.3 gate.
 
-      V1 trim <clip>      the laid interval [left offset, left offset + length)
-                          against the portion's interval in timeline frames:
-                          in, exclusive out and length each ±1 frame
+      V1 trim <clip>      the SOURCE frames Resolve reports it laid
+                          [sourceStartFrame, sourceEndFrame) against the
+                          portion's item frames [startFrame, endFrame): start
+                          exact, end never past, one frame short only as a
+                          named conformance loss where the rates differ, and
+                          a laid length that holds them (round 4); source
+                          frames unreadable = FAIL, never a conversion
       A1 trim <clip>      the clip's OWN sound — the same media-pool item —
                           from its picture's frame, playing exactly the
-                          picture's source frames (offset zero, round 2);
-                          unknown whether it has sound, or a picture whose
-                          trim did not pass = unverified, never a pass
+                          picture's source frames for its length (offset
+                          zero, round 2); unknown whether it has sound, or a
+                          picture whose trim did not pass = unverified
       V1 clips follow each other
                           no gap, no overlap, and no drift that accumulates:
-                          every start within ±1 of where the read-back
-                          interval lengths put it, and only once every
-                          portion's trim is certified"""
+                          every start within ±1 of where the plan's lengths
+                          (a portion's conformed, floored length — what every
+                          marker, cue and VO line was placed by) put it, and
+                          only once every portion's trim is certified"""
     wanted = [v for v in manifest.get("videos") or [] if has_portion(v)]
     if not wanted:
         return
@@ -1311,9 +1350,11 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
     by_file = {r["file"]: r for r in (portions or [])}
     on_v1 = {it["name"]: it for it in v1}
     a1_items = (audio_tracks[0].get("items") or []) if audio_tracks else []
-    rule = (f"item frames [startFrame, endFrame) of the clip's own rate: start rounded up, exclusive end "
-            f"rounded down; on the timeline the interval may sit ±{tol} frame off as a whole — in, out and "
-            f"length each within ±{tol}")
+    rule = ("item frames [startFrame, endFrame) of the clip's own rate (start rounded up, exclusive end rounded "
+            "down), held against the source frames Resolve reports [sourceStartFrame, sourceEndFrame): the "
+            "start exactly, the end never past endFrame; one frame short at the end only where the clip's rate "
+            "and the timeline's differ — Resolve's conformance loss, named — and the laid length holding those "
+            f"source frames within ±{tol} timeline frame")
     uncertified = {}
     for v in wanted:
         name = _basename(v.get("file"))
@@ -1325,21 +1366,25 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
             check(f"A1 trim {name}", "the clip's own sound trimmed with its picture", None, False,
                   unverified=True, detail="unverified — " + uncertified[name])
             continue
-        want = {"in": r["in"], "out": r["out"]}
-        readable = it is not None and it.get("leftOffset") is not None
-        found = None if it is None else (
-            {"in": it["leftOffset"], "out": int(it["leftOffset"]) + int(it["duration"])} if readable
-            else {"in": None, "out": None})
+        want = {"sourceStart": r["startFrame"], "sourceEnd": r["endFrame"]}
+        found = None if it is None else {"sourceStart": it.get("sourceStartFrame"),
+                                         "sourceEnd": it.get("sourceEndFrame")}
         reason = _uncertified(r, it)
-        misses = _interval_misses(r["in"], r["out"], found["in"], found["out"], tol) if readable else []
+        misses, loss = ([], []) if reason else _source_misses(r, it, tol)
         if reason:
             uncertified[name] = reason
         elif misses:
             uncertified[name] = "laid off its portion: " + ", ".join(misses)
+        named = (f"Resolve conformance dropped source frame {loss[0]} (one frame) — the same loss whole clips "
+                 f"show at {float(r['itemFps']):g} fps on a {float(r['timelineFps']):g} fps timeline") if loss else ""
         check(f"V1 trim {name}", want, found, not reason and not misses, shot=r["shot"],
               startFrame=r["startFrame"], endFrame=r["endFrame"], itemFps=r["itemFps"],
-              itemFpsSource=r.get("itemFpsSource"), tolerance=tol, rule=rule,
-              **({"detail": reason} if reason else {"detail": ", ".join(misses)} if misses else {}))
+              itemFpsSource=r.get("itemFpsSource"), timelineFps=r.get("timelineFps"), tolerance=tol, rule=rule,
+              **({"laid": {"start": it["start"], "duration": it["duration"], "leftOffset": it.get("leftOffset")}}
+                 if it is not None else {}),
+              **({"conformanceLoss": loss} if loss else {}),
+              **({"detail": reason} if reason else {"detail": ", ".join(misses)} if misses
+                 else {"detail": named} if named else {}))
         # RULING 6: the clip's own sound is trimmed WITH its picture. A clip
         # the pool says is silent has none to trim; one the pool will not
         # describe is UNVERIFIED, which is not a pass (round 1).
@@ -1364,30 +1409,37 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
         # a frame early and its sound a frame late both pass, two frames apart.
         snd = next((a for a in a1_items if a.get("mediaId") is not None and a.get("mediaId") == it["mediaId"]
                     and int(a.get("start", -1)) == int(it["start"])), None)
-        want_a = {"start": it["start"], "in": found["in"], "out": found["out"]}
+        want_a = {"start": it["start"], "duration": int(it["duration"]),
+                  "sourceStart": found["sourceStart"], "sourceEnd": found["sourceEnd"]}
         found_a = None if snd is None else {
-            "start": snd.get("start"), "in": snd.get("leftOffset"),
-            "out": None if snd.get("leftOffset") is None else int(snd["leftOffset"]) + int(snd["duration"])}
+            "start": snd.get("start"), "duration": snd.get("duration"),
+            "sourceStart": snd.get("sourceStartFrame"), "sourceEnd": snd.get("sourceEndFrame")}
         if snd is None:
             detail_a = "no sound from this clip's media-pool item starts on its picture's frame on A1"
-        elif snd.get("leftOffset") is None:
-            detail_a = "left offset unreadable"
+        elif found_a["sourceStart"] is None or found_a["sourceEnd"] is None:
+            detail_a = "source frames unreadable"
         else:
             detail_a = ", ".join(f"picture-to-sound offset {d:+d} frame(s) at the {what}" for what, d in (
-                ("in point", int(found_a["in"]) - int(want_a["in"])),
-                ("exclusive out", int(found_a["out"]) - int(want_a["out"]))) if d)
+                ("in point", int(found_a["sourceStart"]) - int(want_a["sourceStart"])),
+                ("exclusive out", int(found_a["sourceEnd"]) - int(want_a["sourceEnd"])),
+                ("length", int(found_a["duration"]) - int(want_a["duration"]))) if d)
         ok_a = snd is not None and found_a == want_a
         check(f"A1 trim {name}", want_a, found_a, ok_a, tolerance=0,
               rule=("a portion trims the clip's own picture and sound together, in sync (ruling 6): the same "
-                    "media-pool item on A1, from its picture's frame, playing exactly the picture's source "
-                    "frames — picture-to-sound offset zero"),
+                    "media-pool item on A1, from its picture's frame, for its length, playing exactly the "
+                    "source frames Resolve reports for the picture — picture-to-sound offset zero"),
               **({"detail": detail_a} if detail_a else {}))
 
     # NO GAP, NO OVERLAP, NO DRIFT THAT ACCUMULATES. ±1 per clip is allowed;
-    # ±1 per clip ADDED UP is not — every start is held to where the portions'
-    # intervals (read-back item and timeline rates) put it. A whole clip
-    # contributes what it laid; no claim is made on it. A portion whose trim is
-    # not certified certifies no position after it (round 1).
+    # ±1 per clip ADDED UP is not — every start is held to where the plan's
+    # lengths put it: a portion's conformed length, floored as Resolve lays it
+    # (FLOWTEST 2026-12-01: [25,72) at 24 fps on 23.976 laid 46, the plan's
+    # 46) — the positions every marker, cue and VO line was placed by. Round 4:
+    # the unrounded length (46.953) counted each portion's accepted
+    # conformance frame as drift, so two such portions failed on a lay exactly
+    # as planned. A whole clip contributes what it laid; no claim is made on
+    # it. A portion whose trim is not certified certifies no position after it
+    # (round 1).
     names = [_basename(v.get("file")) for v in manifest.get("videos") or []]
     seq = sorted(v1, key=lambda x: x["start"])
     problems, cursor, expected_cursor = [], 0, 0.0
@@ -1401,9 +1453,9 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
             drift = it["start"] - expected_cursor
             if abs(round(drift, 6)) > tol:
                 problems.append(f"{it['name']} starts at {it['start']}, {round(drift, 3):+g} from where the "
-                                f"intended lengths put it ({round(expected_cursor, 3):g})")
+                                f"planned lengths put it ({round(expected_cursor, 3):g})")
             r = by_file.get(it["name"])
-            expected_cursor += (r["out"] - r["in"]) if r is not None else int(it["duration"])
+            expected_cursor += int(r["length"]) if r is not None else int(it["duration"])
         else:
             expected_cursor += int(it["duration"])
         cursor = it["start"] + int(it["duration"])

@@ -344,25 +344,35 @@ The full surface, with the behaviour each one guarantees.
    silently passing.
    **Portions and provisional footage (0.9.0)** — rows that appear only when
    the package carries them, so a v1 package's table is 0.8.3's:
-   - `V1 trim <clip>`, one per portion: the laid interval, from the in point (left
-     offset) to the exclusive out (left offset + length), against the portion's
-     interval in timeline frames. A clip at another rate conforms by duration. In,
-     out and length are each held to ±1 frame: the interval may sit a frame off as a
-     whole, but never gain a frame at one end. [25,74) against [24,72) fails.
+   - `V1 trim <clip>`, one per portion: the SOURCE frames Resolve reports the clip
+     plays, `sourceStartFrame` to the exclusive `sourceEndFrame`, against the
+     portion's item frames [startFrame, endFrame) (0.9.0 round 4). A whole 120-frame
+     clip reads 0..119, so the end is exclusive.
+     - The start must be exact: no excluded footage at the head, no intended frame
+       lost. The end must never pass endFrame: no excluded footage at the tail.
+     - One frame short at the end passes only where the clip's rate and the
+       timeline's differ. That is Resolve's conformance loss, and the row names it
+       in `detail` and `conformanceLoss`. A 24 fps clip on 23.976 loses its last
+       frame exactly as whole clips do (120 → 119). Two frames short, or one at
+       equal rates, FAILS and names the lost frames.
+     - The laid length must hold those source frames at these rates, ±1 timeline
+       frame. A length they cannot fill is a retime, and it FAILS.
      - The clip must be the media-pool item whose File Path is the package's file;
        the build and the gate both choose it by path, never by name.
-     - The row FAILS when the left offset is unreadable, when the clip's rate or
-       length was not reported, or when the timeline rate is the template's rather
-       than Resolve's. A trim nobody could see, or could only estimate, is not
-       certified.
+     - The row FAILS when the source frames are unreadable (never certified on a
+       conversion of the timeline offset), when the clip's rate or length was not
+       reported, or when the timeline rate is the template's rather than Resolve's.
+       A trim nobody could see, or could only estimate, is not certified.
    - `A1 trim <clip>`: the SAME media-pool item's sound (matched by its unique id,
-     not its name) starts on its picture's frame and plays exactly the picture's
-     source frames, in and out: picture-to-sound offset zero. A clip the media pool
-     will not describe (sound or not) is `unverified`. So is one whose picture's
-     `V1 trim` did not pass. Unverified is a FAIL, never a pass.
+     not its name) starts on its picture's frame and plays exactly the source frames
+     Resolve reports for the picture, for the same length: picture-to-sound offset
+     zero. A clip the media pool will not describe (sound or not) is `unverified`.
+     So is one whose picture's `V1 trim` did not pass. Unverified is a FAIL, never a
+     pass.
    - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up.
-     Every start is within ±1 of where the portions' read-back intervals put it. It
-     is never certified past an uncertified trim.
+     Every start is within ±1 of where the plan's lengths put it: a portion's
+     conformed length, floored as Resolve lays it, which every marker, cue and VO
+     line was placed by. It is never certified past an uncertified trim.
    - `provisional footage marked`: each provisional shot's marker is still its Blue,
      tagged shot marker. Its name is exactly as built (outcome, then the label), its
      note starts with the label, and an unapproved take keeps its outcome line. The

@@ -652,8 +652,10 @@ def track_items(timeline, track_type: str, index: int, start: int | None = None,
     source before its in point, what proves a portion's TRIM landed and not
     just its clip — and its `mediaId`, the media-pool item it plays, so the
     gate matches a clip's sound to its picture by WHAT they are, not by a
-    name two files can share (round 1). Unreadable is None, and None never
-    passes a trim row."""
+    name two files can share (round 1), and (round 4) its `sourceStartFrame`
+    and exclusive `sourceEndFrame` — the source frames Resolve says it plays,
+    which a trim is judged on. Unreadable is None, and None never passes a
+    trim row."""
     if start is None:
         start = int(timeline.GetStartFrame())
     out = []
@@ -671,6 +673,16 @@ def track_items(timeline, track_type: str, index: int, start: int | None = None,
                 row["leftOffset"] = int(round(float(it.GetLeftOffset())))
             except (AttributeError, TypeError, ValueError):
                 row["leftOffset"] = None
+            # round 4: the SOURCE frames it plays, [start, end) — what a trim
+            # is judged on, never a conversion of the timeline offset. 21.2
+            # answered whole frames (FLOWTEST 2026-12-01); a fractional answer
+            # would round like the left offset above.
+            for key, getter in (("sourceStartFrame", "GetSourceStartFrame"),
+                                ("sourceEndFrame", "GetSourceEndFrame")):
+                try:
+                    row[key] = int(round(float(getattr(it, getter)())))
+                except (AttributeError, TypeError, ValueError):
+                    row[key] = None
             try:
                 row["mediaId"] = media_id(it.GetMediaPoolItem())
             except (AttributeError, TypeError):
