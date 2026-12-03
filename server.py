@@ -45,8 +45,8 @@ def _version() -> str:
 def capabilities() -> dict:
     """What this server understands — OSIDE compares against it before it
     relies on a feature (placements, cues, dry_run, verify_v2)."""
-    return {"manifest": handoff.MANIFEST_FORMAT, "features": list(handoff.FEATURES),
-            "sfxPlan": sfx.SFX_PLAN_FORMAT, "version": _version()}
+    return {"manifest": handoff.MANIFEST_FORMAT, "manifests": list(handoff.MANIFEST_FORMATS),
+            "features": list(handoff.FEATURES), "sfxPlan": sfx.SFX_PLAN_FORMAT, "version": _version()}
 
 
 # Tool annotations (MCP spec hints). Every tool declares them; openWorldHint
@@ -120,8 +120,10 @@ def _load_manifest(manifest_path: str) -> tuple[dict, str]:
         raise rapi.ResolveError(f"Manifest not found: {manifest_path}")
     with open(manifest_path, encoding="utf-8") as f:
         manifest = json.load(f)
-    if manifest.get("format") != "oside-davinci/v1":
-        raise rapi.ResolveError(f"Not an oside-davinci/v1 manifest: {manifest_path}")
+    # v1 and v1.1 (0.9.0). Anything else keeps the old refusal's head, so a
+    # reader of either version names an unknown format the same way.
+    if manifest.get("format") not in handoff.MANIFEST_FORMATS:
+        raise rapi.ResolveError(f"Not an oside-davinci/v1 or v1.1 manifest: {manifest_path}")
     _check_shape(manifest)
     base = os.path.dirname(os.path.abspath(manifest_path))
     _check_entries(manifest, base)
@@ -181,6 +183,7 @@ def _check_shape(manifest: dict) -> None:
                         f"manifest.videos[{i}].outcome must be text, such as 'approved', or null "
                         f"(got {type(outcome).__name__})."
                     )
+                _check_video_v1_1(manifest, i, e)
                 continue
             pins = e.get("placements")
             if pins is None:
@@ -239,6 +242,54 @@ def _check_shape(manifest: dict) -> None:
                 f"manifest.look.stockIntent must be an object with a `label` (got {type(intent).__name__}) — "
                 "a bare value would drop the film-stock marker silently."
             )
+
+
+def _number(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and x not in (
+        float("inf"), float("-inf"))
+
+
+def _check_video_v1_1(manifest: dict, i: int, e: dict) -> None:
+    """The two per-video keys v1.1 reads (0.9.0, OSIDE Package 5).
+
+    `provisional` ('approved' | 'unreviewed', or absent) is read in v1 too: the
+    studio has written it since before v1.1. `portion` ({start, end} in seconds
+    on the original clip) is v1.1 only, never on provisional footage (the
+    owner's ruling 3), start >= 0 and end > start. Whether it holds a whole
+    frame and ends inside the clip needs the clip's own rate, so the plan
+    decides that (handoff.portion_problem). Every sentence has a README row."""
+    prov = e.get("provisional")
+    if prov is not None and (not isinstance(prov, str) or prov.strip().lower() not in handoff.PROVISIONAL_KINDS):
+        raise rapi.ResolveError(
+            f"manifest.videos[{i}].provisional must be 'approved', 'unreviewed' or absent (got {prov!r})."
+        )
+    p = e.get("portion")
+    if p is None:
+        return
+    if not isinstance(p, dict) or not _number(p.get("start")) or not _number(p.get("end")):
+        raise rapi.ResolveError(
+            f"manifest.videos[{i}].portion must be an object with numeric `start` and `end` in seconds "
+            f"(got {p!r})."
+        )
+    if manifest.get("format") != handoff.MANIFEST_FORMAT_V1_1:
+        raise rapi.ResolveError(
+            f"manifest.videos[{i}].portion needs format {handoff.MANIFEST_FORMAT_V1_1} — a "
+            f"{manifest.get('format')} reader would lay the whole clip; re-export from the studio."
+        )
+    if prov is not None:
+        raise rapi.ResolveError(
+            f"manifest.videos[{i}].portion is on provisional footage — a portion travels only with the "
+            "shot's chosen take; re-export from the studio."
+        )
+    if p["start"] < 0:
+        raise rapi.ResolveError(
+            f"manifest.videos[{i}].portion.start must be 0 or more seconds (got {p['start']!r})."
+        )
+    if p["end"] <= p["start"]:
+        raise rapi.ResolveError(
+            f"manifest.videos[{i}].portion.end must be after its start (got start {p['start']!r}, "
+            f"end {p['end']!r})."
+        )
 
 
 def _abs_files(base: str, entries: list[dict]) -> list[str]:
@@ -476,6 +527,16 @@ def _plan(manifest: dict, base: str, timeline_name: str, cues_on: bool,
     def no_bin_lookup(_kind, _fname):
         return None
 
+    def offline_item_lookup(_v, abs_path):
+        """A portion clip's own rate and length off the file (ffprobe), when
+        the media pool cannot say."""
+        rate = handoff.probe_video_rate(abs_path)
+        # the VIDEO stream's own count, never the container's length (round 2)
+        frames = handoff.probe_video_frames(abs_path) if rate else None
+        return rate, frames, "ffprobe" if rate else "unknown"
+
+    item_lookup = offline_item_lookup
+
     try:
         resolve = rapi.connect()
         pm = rapi.project_manager(resolve)
@@ -529,6 +590,18 @@ def _plan(manifest: dict, base: str, timeline_name: str, cues_on: bool,
                 secs = handoff.probe_duration_seconds(abs_path)
                 return handoff.seconds_to_clip_frames(secs, fps), ("ffprobe" if secs is not None else "unknown")
 
+            def item_lookup(v, abs_path):  # noqa: F811 — the pool's answer beats the file's
+                # chosen by the package file's PATH, never its name (round 2):
+                # the build appends exactly the item decided here
+                item = rapi.clip_for_path(video_bin, abs_path)
+                if item is None:
+                    if os.path.basename(abs_path) in by_name["videos"]:
+                        return None, None, handoff.NOT_THE_PACKAGE_FILE
+                    return offline_item_lookup(v, abs_path)
+                ctx.setdefault("portionItems", {})[os.path.basename(abs_path)] = item
+                # the item's OWN video frames, unconformed: the unit of a trim
+                return rapi.clip_fps(item), rapi.clip_video_frames(item), "resolve"
+
     except rapi.ResolveError as e:
         fps, fps_source = _template_fps(manifest), "template"
         connected = False
@@ -538,6 +611,7 @@ def _plan(manifest: dict, base: str, timeline_name: str, cues_on: bool,
     plan = handoff.plan_timeline(
         manifest, base, timeline_name, cues, fps, fps_source, connected, bin_lookup, duration_lookup,
         bin_unknown=bin_unknown, target_project=target, text_tasks=text_tasks,
+        item_lookup=item_lookup,
     )
     plan["cuesEnabled"] = cues_on
     plan["cuesFile"] = manifest.get("cues") if cues_on else None
@@ -585,6 +659,12 @@ def build_timeline(manifest_path: str, timeline_name: str = "EDIT 01",
     try:
         manifest, base = _load_manifest(manifest_path)
         plan, cue_list, ctx, text_tasks = _plan(manifest, base, timeline_name, cues, project)
+        # A PORTION THAT CANNOT BE LAID IS REFUSED BEFORE ANYTHING IS WRITTEN —
+        # dry run included, so the rehearsal says what the build would. Only a
+        # portion decided at the clip's KNOWN rate is refused; an offline
+        # estimate rides its row as a `warning`.
+        if plan.get("portionProblems"):
+            raise rapi.ResolveError(" ".join(plan["portionProblems"]))
         if dry_run:
             return _ok(dryRun=True, **handoff.summarize(plan), wouldBuild=plan["wouldBuild"],
                        missing=plan["missing"], plan=plan)
@@ -599,9 +679,25 @@ def build_timeline(manifest_path: str, timeline_name: str = "EDIT 01",
             raise rapi.ResolveError(
                 f"Clips not in the media pool (run import_package first): {', '.join(not_in_bin)}"
             )
+        # A PORTION IS NEVER SENT ON A GUESS (round 1, Codex 2026-12-01): a
+        # clip whose rate or length the pool would not report has estimated
+        # item frames, and the gate's red row would only arrive after Resolve
+        # had laid them. Refused here, before the timeline exists.
+        if plan.get("portionUnverifiable"):
+            raise rapi.ResolveError(" ".join(plan["portionUnverifiable"]))
         # every clip is in the bin past this point, so items and markers are the
         # same list in the same order (rapi.build_timeline zips them)
-        items = [by_name["videos"][m["file"]] for m in plan["markers"]]
+        # A portion shot goes as clip-info with its item frames; every other
+        # shot as the bare item, exactly as before 0.9.0.
+        trims = {os.path.basename(c["file"]): c["portion"] for c in plan["clips"] if c.get("portion")}
+        # a trim goes out on the item its PATH chose in the plan (round 2)
+        chosen = ctx.get("portionItems") or {}
+        if any(f not in chosen for f in trims):
+            raise rapi.ResolveError("A portion's media-pool item was not chosen by its file path — build again.")
+        items = [by_name["videos"][m["file"]] if m["file"] not in trims else
+                 {"mediaPoolItem": chosen[m["file"]],
+                  "startFrame": trims[m["file"]]["startFrame"], "endFrame": trims[m["file"]]["endFrame"]}
+                 for m in plan["markers"]]
         markers = [{"name": m["name"], "note": m["note"]} for m in plan["markers"]]
         timeline = rapi.build_timeline(project, media_pool, timeline_name, items, markers)
 
@@ -785,13 +881,15 @@ def verify_import(manifest_path: str, timeline_name: str | None = None, cues: bo
         # Scoring against the raw worklist made the gate FAIL builds that had
         # correctly refused to put a marker on the wrong shot [audit 2026-08-24].
         planned_cues = planned_tasks = tl_fps = None
+        tl_fps_measured = False
         if tl_observed:
             landed = {it["name"]: it["start"] for it in tl_observed["v1"]}
             lengths = {it["name"]: it["duration"] for it in tl_observed["v1"]}
+            fps_measured = True
             try:
                 fps = float(project.GetSetting("timelineFrameRate"))
             except (TypeError, ValueError):
-                fps = _template_fps(manifest)
+                fps, fps_measured = _template_fps(manifest), False
             planned_cues = handoff.cue_rows(manifest, cue_list, landed, lengths, fps)
             planned_tasks = handoff.text_task_rows(manifest, task_list, planned_cues,
                                                   landed, lengths)
@@ -800,15 +898,43 @@ def verify_import(manifest_path: str, timeline_name: str | None = None, cues: bo
             # The cue rows above keep the project rate, because that is the rate
             # the build planned them at [audit 2026-09-12 R-6].
             try:
-                tl_fps = rapi.timeline_fps(project, timeline)
+                tl_fps, tl_fps_measured = rapi.timeline_fps(project, timeline), True
             except rapi.ResolveError:
-                tl_fps = fps
+                tl_fps, tl_fps_measured = fps, fps_measured
+        # 0.9.0: what each portion should have laid, at the clip's OWN rate,
+        # read off the media pool — the gate compares the timeline to this.
+        portions = authored_cues = authored_tasks = None
+        if tl_observed and any(handoff.has_portion(v) for v in manifest.get("videos") or []):
+            videos = manifest.get("videos") or []
+            vbin = rapi.find_bin(media_pool, (videos[0].get("bin") if videos else None) or "VIDEOS")
+            pool = rapi.clips_by_filename(vbin) if vbin else {}
+            # each portion's item chosen by the package file's PATH, as the
+            # build chose it — a namesake that wins a name lookup is never
+            # what the gate expects (round 2)
+            info = {}
+            for v in videos:
+                if not handoff.has_portion(v):
+                    continue
+                name = os.path.basename(v["file"])
+                it = rapi.clip_for_path(vbin, os.path.join(base, v["file"]))
+                info[name] = ((rapi.clip_fps(it), rapi.clip_video_frames(it), rapi.clip_has_audio(it),
+                               rapi.media_id(it)) if it is not None else
+                              (None, None, None, None,
+                               handoff.NOT_THE_PACKAGE_FILE if name in pool else "resolve"))
+            # a template rate is not Resolve's: nothing is certified on it
+            portions = handoff.portion_expectations(manifest, info, tl_fps,
+                                                    timeline_fps_measured=tl_fps_measured)
+            # where a trimmed shot's cues and text tasks were WRITTEN to sit:
+            # the gate holds the built markers to it (ruling 6, round 1)
+            authored_cues, authored_tasks = handoff.authored_rows(
+                manifest, cue_list, task_list, landed, lengths, fps, portions, tl_fps)
         result = handoff.evaluate_verify(
             manifest, cue_list, observed, cues_expected=cues, text_tasks=task_list,
             planned_cues=planned_cues, planned_text_tasks=planned_tasks,
             stock_intent=handoff.stock_intent_note(manifest),
             sidecar_warnings=[w for w in (cue_warn, task_warn) if w],
-            fps=tl_fps,
+            fps=tl_fps, portions=portions,
+            authored_cues=authored_cues, authored_text_tasks=authored_tasks,
         )
         # step (e): the verdict is WRITTEN beside the manifest, per clip by
         # generationId, so OSIDE's build door can read it back onto the row.

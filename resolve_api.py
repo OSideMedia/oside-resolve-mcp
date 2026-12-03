@@ -265,11 +265,41 @@ def clips_by_filename(folder) -> dict:
     return out
 
 
+def clip_file_path(item) -> str | None:
+    """A media-pool item's `File Path`, None when it will not say."""
+    try:
+        path = item.GetClipProperty("File Path")
+    except (AttributeError, TypeError):
+        return None
+    return path if isinstance(path, str) and path else None
+
+
+def clip_for_path(folder, abs_path: str):
+    """The bin's item whose File Path IS this file (both sides resolved), or
+    None. A portion's clip is chosen this way, never by name: two files can
+    share a basename, and by name the last one listed wins (round 2, Codex
+    2026-12-01). An item that will not report its path is never chosen."""
+    if folder is None:
+        return None
+    want = os.path.realpath(abs_path)
+    for clip in folder.GetClipList() or []:
+        path = clip_file_path(clip)
+        if path and os.path.realpath(path) == want:
+            return clip
+    return None
+
+
 def build_timeline(project, media_pool, name: str, video_items: list, markers: list[dict]):
     """New timeline named `name`; clips appended in order; one marker per clip.
 
     markers: [{"name": str, "note": str}] aligned with video_items.
     Returns the timeline. Never touches existing timelines.
+
+    video_items: MediaPoolItems, or (0.9.0) for a shot carrying a portion a
+    clip-info dict {"mediaPoolItem", "startFrame", "endFrame"} in the item's
+    own frames, endFrame exclusive. A list with no dict is appended exactly as
+    before 0.9.0, in ONE bare call — a package without portions builds as it
+    always did.
     """
     existing = [
         project.GetTimelineByIndex(i + 1).GetName() for i in range(project.GetTimelineCount())
@@ -302,8 +332,11 @@ def build_timeline(project, media_pool, name: str, video_items: list, markers: l
             )
         timeline = current
     if video_items:
-        if not media_pool.AppendToTimeline(video_items):
-            raise ResolveError("AppendToTimeline failed for the video clips.")
+        if not any(isinstance(it, dict) for it in video_items):
+            if not media_pool.AppendToTimeline(video_items):
+                raise ResolveError("AppendToTimeline failed for the video clips.")
+        else:
+            append_in_order(media_pool, video_items)
     # markers ride the timeline start of each appended clip. Tagged through
     # customData so verify_import can tell a shot marker from a cue marker by
     # something firmer than its colour.
@@ -328,6 +361,53 @@ def build_timeline(project, media_pool, name: str, video_items: list, markers: l
         add_marker_once(timeline, occupied, frame, SHOT_MARKER_COLOR, marker["name"],
                         marker.get("note", ""), 1, SHOT_TAG)
     return timeline
+
+
+def append_in_order(media_pool, video_items: list) -> None:
+    """Shot order with portions (0.9.0): each run of whole clips goes as ONE
+    bare list, as before, and each portion shot as its own clip-info append.
+
+    The clip-info carries the trim and NOTHING ELSE. No `mediaType`: 1 would
+    leave A1 empty (measured 2026-08-25) and the clip's own sound must be
+    trimmed WITH its picture (the owner's ruling 6; the decided A1 contract).
+    No `recordFrame` / `trackIndex`: the vendor stubs make both optional and
+    AppendToTimeline appends at the end, which is where shot order wants it —
+    and a recordFrame aimed at a frame the clip's own audio holds is the
+    place-nothing mode of anti-pattern 2. UNMEASURED on a live Resolve as of
+    0.9.0: that the trimmed clip lands at the V1 tail and its sound is trimmed
+    with it. The gate reads both back (`V1 clips follow each other`, `A1 trim`).
+
+    The clip-info append's answer is NOT trusted (anti-pattern 2); the caller
+    reconciles the clip count off the track before any marker is written."""
+    run: list = []
+    for it in list(video_items) + [None]:
+        if it is not None and not isinstance(it, dict):
+            run.append(it)
+            continue
+        if run:
+            if not media_pool.AppendToTimeline(run):
+                raise ResolveError("AppendToTimeline failed for the video clips.")
+            run = []
+        if it is not None:
+            media_pool.AppendToTimeline([it])  # return value NOT trusted
+
+
+def clip_fps(item) -> float | None:
+    """A media-pool item's own rate, None when Resolve will not say."""
+    fps = _item_fps(item, 0.0)
+    return fps if fps > 0 else None
+
+
+def clip_has_audio(item) -> bool | None:
+    """Does the clip carry its own sound? From the pool's `Type` ("Video +
+    Audio", "Video", "Audio"); None when it will not say."""
+    try:
+        kind = item.GetClipProperty("Type")
+    except (AttributeError, TypeError):
+        return None
+    if not isinstance(kind, str) or not kind:
+        return None
+    return "audio" in kind.lower()
 
 
 def add_range_markers(timeline, rows: list[dict]) -> dict:
@@ -564,21 +644,63 @@ def timeline_by_name(project, name: str | None):
     return None
 
 
-def track_items(timeline, track_type: str, index: int, start: int | None = None) -> list[dict]:
-    """The items on one track as plain data, timeline-relative frames."""
+def track_items(timeline, track_type: str, index: int, start: int | None = None,
+                left_offset: bool = False) -> list[dict]:
+    """The items on one track as plain data, timeline-relative frames.
+
+    `left_offset` (0.9.0) adds each item's `leftOffset` — timeline frames of
+    source before its in point, what proves a portion's TRIM landed and not
+    just its clip — and its `mediaId`, the media-pool item it plays, so the
+    gate matches a clip's sound to its picture by WHAT they are, not by a
+    name two files can share (round 1), and (round 4) its `sourceStartFrame`
+    and exclusive `sourceEndFrame` — the source frames Resolve says it plays,
+    which a trim is judged on. Unreadable is None, and None never passes a
+    trim row."""
     if start is None:
         start = int(timeline.GetStartFrame())
     out = []
     for it in timeline.GetItemListInTrack(track_type, index) or []:
         try:
-            out.append({
+            row = {
                 "name": it.GetName(),
                 "start": int(it.GetStart()) - start,
                 "duration": int(it.GetDuration()),
-            })
+            }
         except (AttributeError, TypeError, ValueError):
             continue
+        if left_offset:
+            try:
+                row["leftOffset"] = int(round(float(it.GetLeftOffset())))
+            except (AttributeError, TypeError, ValueError):
+                row["leftOffset"] = None
+            # round 4: the SOURCE frames it plays, [start, end) — what a trim
+            # is judged on, never a conversion of the timeline offset. 21.2
+            # answered whole frames (FLOWTEST 2026-12-01); a fractional answer
+            # would round like the left offset above.
+            for key, getter in (("sourceStartFrame", "GetSourceStartFrame"),
+                                ("sourceEndFrame", "GetSourceEndFrame")):
+                try:
+                    row[key] = int(round(float(getattr(it, getter)())))
+                except (AttributeError, TypeError, ValueError):
+                    row[key] = None
+            try:
+                row["mediaId"] = media_id(it.GetMediaPoolItem())
+            except (AttributeError, TypeError):
+                row["mediaId"] = None
+        out.append(row)
     return out
+
+
+def media_id(item) -> str | None:
+    """A media-pool item's unique id (MediaPoolItem.GetUniqueId, vendor stub
+    on 21.x), None when there is no item or it will not say."""
+    if item is None:
+        return None
+    try:
+        uid = item.GetUniqueId()
+    except (AttributeError, TypeError):
+        return None
+    return uid if isinstance(uid, str) and uid else None
 
 
 def track_name(timeline, track_type: str, index: int) -> str:
@@ -607,10 +729,11 @@ def observe_timeline(timeline) -> dict:
         audio_tracks.append({
             "index": idx,
             "name": track_name(timeline, "audio", idx) or f"A{idx}",
-            "items": track_items(timeline, "audio", idx, start),
+            "items": track_items(timeline, "audio", idx, start, left_offset=True),
         })
     if not audio_tracks:
-        audio_tracks = [{"index": 1, "name": "A1", "items": track_items(timeline, "audio", 1, start)}]
+        audio_tracks = [{"index": 1, "name": "A1",
+                         "items": track_items(timeline, "audio", 1, start, left_offset=True)}]
 
     markers = {}
     for frame, m in (timeline.GetMarkers() or {}).items():
@@ -623,7 +746,7 @@ def observe_timeline(timeline) -> dict:
         }
     return {
         "name": timeline.GetName(),
-        "v1": track_items(timeline, "video", 1, start),
+        "v1": track_items(timeline, "video", 1, start, left_offset=True),
         "a1": audio_tracks[0]["items"],
         "audioTracks": audio_tracks,
         "markers": markers,
@@ -695,6 +818,28 @@ def clip_duration_frames(item, timeline_fps: float | None = None) -> int | None:
         # local import: handoff owns the ffprobe helper and imports this module
         from handoff import probe_duration_seconds, seconds_to_frames
         return seconds_to_frames(probe_duration_seconds(path), fps)
+    return None
+
+
+def clip_video_frames(item) -> int | None:
+    """A VIDEO item's own frame count, the unit a portion is trimmed in:
+    Resolve's `Frames`, else the file's video stream's own frame count
+    (ffprobe `nb_frames`), else None. Never the container duration, never
+    duration × rate (round 3) and never a timecode estimate — sound that outlasts the picture would count
+    frames the clip does not have (round 2, Codex 2026-12-01). None refuses a
+    portion before any append."""
+    try:
+        frames = item.GetClipProperty("Frames")
+        if frames not in (None, ""):
+            n = int(frames)
+            return n if n > 0 else None
+    except (AttributeError, TypeError, ValueError):
+        pass
+    path = clip_file_path(item)
+    if path:
+        # local import: handoff owns the ffprobe helpers and imports this module
+        from handoff import probe_video_frames
+        return probe_video_frames(path)
     return None
 
 

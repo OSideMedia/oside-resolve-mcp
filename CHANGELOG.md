@@ -1,6 +1,79 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-01
+
+### Added — selected portions and provisional footage (OSIDE Package 5, part R)
+
+The reader half of OSIDE Package 5, built to the owner's six rulings of 2026-12-01. A
+board can play a chosen part of a take, and stand-in footage can carry a shot; until
+now both reached Resolve as the whole clip, unmarked, and the gate passed it. The
+exporter half (OSIDE) lands after this reader is verified.
+
+- **`oside-davinci/v1.1` is read alongside v1.** A v1.1 package is what the studio
+  writes when any video carries a portion or provisional footage; 0.8.3 refuses it with
+  its existing `Not an oside-davinci/v1 manifest`, on purpose — that refusal is what
+  stops an old reader laying the whole clip. An unknown format now reads
+  `Not an oside-davinci/v1 or v1.1 manifest`. `capabilities` gains
+  `manifests: ["oside-davinci/v1", "oside-davinci/v1.1"]`; `manifest` stays the v1 name.
+- **`portion: {start, end}`** (seconds on the original clip, v1.1 only) is laid as a
+  trim. Start rounds UP and the exclusive end rounds DOWN to the clip's own frames at
+  its own rate, read off the media pool, so a frame only partly inside the portion is
+  never laid. The arithmetic is exact (seconds as written, NTSC rates as 24000/1001
+  and kin), so no slack can move either end outward. A clip whose rate or length the
+  media pool will not report is refused before any append (the dry run says
+  `wouldBuild: false`), never trimmed on an estimate. The length is the clip's own
+  VIDEO frames (Resolve's `Frames`, else the video stream's own frame count),
+  never the container's duration, which audio outlasting the picture would
+  stretch, and never duration × rate, which variable-rate media can overstate. A
+  portion's media-pool item is chosen by the package file's path, never its name,
+  in the build and the gate alike; a bin holding only a namesake refuses it. The shot goes in as clip-info `AppendToTimeline` with `startFrame` /
+  `endFrame` and nothing else (no `mediaType`, so the clip's own sound comes with it;
+  no `recordFrame`, so it lands at the end of V1 in shot order). Every other shot goes
+  in as the bare item, as before. A shape that is wrong, a negative start, an end not
+  after its start, a portion in a v1 package, a portion on provisional footage, a
+  portion with no whole frame and one whose end, in seconds and unrounded, is past its
+  clip are each refused with a README sentence — the last two before any timeline is
+  made, dry run included.
+- **Provisional footage is marked** (`provisional: "approved" | "unreviewed"`, in v1
+  packages too): the Blue shot marker keeps its colour, tag and shot, and its name and
+  note say `PROVISIONAL — APPROVED` or `PROVISIONAL — UNREVIEWED`; the outcome stays.
+  `marker_names_shot` accepts a superset of what it accepted, proven against 0.8.3's
+  own function on a corpus.
+- **The gate reads the trim back.** `track_items` reads each item's left offset, the
+  source frames it plays (`GetSourceStartFrame`, `GetSourceEndFrame`) and the
+  media-pool item it plays (`GetUniqueId`). A package with portions gets these rows:
+  - `V1 trim <clip>`: the source frames Resolve reports, against the portion's item
+    frames [startFrame, endFrame). The start is exact and the end never past
+    endFrame. One frame short at the end passes only where the clip's and the
+    timeline's rates differ and Resolve reports at least one source frame laid:
+    Resolve's conformance loss, named in the row
+    (`conformanceLoss`). Any other shortfall fails, and so does a laid length that
+    cannot hold the source frames (a retime). The clip must be the expected
+    media-pool item. Nothing is certified on an estimated clip rate, an unread
+    length, the template's timeline rate or unreadable source frames.
+  - `A1 trim <clip>`: the same media-pool item's sound, from its picture's frame,
+    for its length, playing exactly the source frames reported for the picture
+    (picture-to-sound offset zero). A clip the pool will not describe, or whose
+    picture's trim did not pass, is `unverified`, and that is a failure, never a pass.
+  - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up,
+    measured against the plan's conformed, floored lengths. Every start, and the
+    last clip's end, is held within ±1 of the plan, so drift that adds up at the
+    tail fails too. It is never certified past an uncertified trim.
+  - `provisional footage marked`: Blue, the tag, the exact name, the label line and
+    the outcome line.
+  - `cues on trimmed shots as written`: reads the BUILT markers inside each trimmed
+    shot's own laid interval. It FAILS, naming each cue omitted, moved or retimed
+    against where it was written; a line the trim left no room for reads `handoff
+    incomplete` and travels with its speaker, text and written frame and length
+    (`conflicts`), and the `cue markers` count fails with it (`droppedByTrim`). It names, without
+    failing, a cue that keeps its length past the trimmed end and a text task the
+    shorter shot left no room for. Cues and narration are never moved, retimed or
+    dropped to fit a portion.
+- **`pipeline.py --features`** prints the capability block and exits 0, touching no
+  manifest, Resolve or project: the studio's pre-build check. `FEATURES` gains
+  `portions` and `provisional_mark`.
+
+### Docs (since 0.8.3)
 
 - README: four diagrams, each beside the claim it shows: how a package becomes
   a checked project, what lands on the timeline (markers and pinned takes on
@@ -9,6 +82,45 @@
 - README: the overview and the guardrails now cover the second recipe
   (`place_sfx`), which they had left out since 0.7.0. The self-test section names
   the 21.1 tail mode the fake reproduces, and the `place_sfx` mutation harness.
+
+### Fixed in review — round 4 (owner terms 86, FLOWTEST 2026-12-01)
+
+- On Resolve 21.2, a 24 fps clip trimmed to [25,72) on the 23.976 template laid
+  46 frames long, playing source frames 25..71. V1 and A1 were identical. Every
+  whole 24 fps clip there also lost one frame (120 → 119). The `V1 trim` row
+  converted the portion to timeline frames and failed it ("exclusive out -1.928
+  frame(s)"), so A1 and the follow-on row were never verified. The row now judges
+  the source frames Resolve reports and names the one-frame conformance loss.
+  Excluded footage at either end, a lost start frame, a shortfall of two frames,
+  any shortfall at equal rates, a retimed length and unreadable source frames all
+  still fail.
+- The follow-on row added the unrounded conformed length (46.953) per portion, so
+  two such portions laid exactly as planned would have read as drift. It now adds
+  the plan's floored length, the one the build placed every marker and cue by.
+  Drift beyond ±1 still fails.
+
+### Unchanged on purpose
+
+- **A v1 package builds as 0.8.3 built it.** `tests/fixtures/golden/v1-fixture-0.8.3.json`
+  was written by 0.8.3's code and fakes: both dry-run plans, the build report, every
+  track item with its trim, every marker, the gate table and every `AppendToTimeline`
+  call. The suite requires the same bytes.
+
+### Not yet measured
+
+- Measured on 21.2 by FLOWTEST, 2026-12-01, and no longer assumed: a clip-info
+  append with no `recordFrame` lands at the V1 tail, and the clip's own sound lands
+  on A1 trimmed exactly like the picture (the same start, length, left offset and
+  source frames). A trimmed 24 fps clip on 23.976 lays the
+  floored conformed length and drops its last source frame. The fake still lays a
+  24 fps clip on 23.976 frame for frame; the gate's own test holds the measured
+  read-back.
+- Other rate pairs (25 on 24, 30 on 23.976): the gate accepts at most the one-frame
+  loss measured above and fails anything more.
+- A cue written to start past a trimmed shot's end is still not laid, so it never
+  sits on the next shot's picture. The gate fails with `handoff incomplete` and
+  carries the line for editorial resolution — accepted by the owner for now
+  (2026-12-01): no placement is invented.
 
 ## 0.8.3 — 2026-10-31
 

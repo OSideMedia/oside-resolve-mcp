@@ -1,4 +1,4 @@
-[![version](https://img.shields.io/badge/version-0.8.3-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.9.0-blue)](CHANGELOG.md)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![DaVinci Resolve](https://img.shields.io/badge/DaVinci%20Resolve-Studio%2021.1%20(measured)-e8552d)](https://www.blackmagicdesign.com/products/davinciresolve)
 [![platform](https://img.shields.io/badge/platform-MCP%20%7C%20Claude%20Code-8a3ffc)](https://modelcontextprotocol.io)
@@ -95,6 +95,53 @@ that shot's first frame:
 
 Everything else — dialogue cues, in-frame text worklists, the look block — is
 optional and described under [The tools](#the-tools).
+
+### v1.1: a selected portion, and provisional footage (0.9.0)
+
+Two optional keys per video. A package that carries a `portion` anywhere is
+`"format": "oside-davinci/v1.1"`; so is one carrying provisional footage when
+the studio writes it. Everything else stays `oside-davinci/v1`, and this
+reader builds a v1 package exactly as 0.8.3 did. **A reader older than 0.9.0
+refuses a v1.1 package** (`Not an oside-davinci/v1 manifest`) — that refusal
+is what stops an old reader laying a whole clip where a portion was chosen.
+
+```json
+{ "file": "videos/shot2.mp4", "bin": "VIDEOS", "sceneIndex": 1, "shotIndex": 2,
+  "shotNumber": "2", "portion": { "start": 1.01, "end": 3.0 } },
+{ "file": "videos/shot3.mp4", "bin": "VIDEOS", "sceneIndex": 2, "shotIndex": 1,
+  "shotNumber": "1", "provisional": "unreviewed" }
+```
+
+- **`portion: {start, end}`** — seconds on the ORIGINAL clip, the part of the
+  take the director chose. It is turned into the clip's own frames at the
+  clip's own rate (read off the media pool): the start rounds **up** and the
+  exclusive end rounds **down**, so a frame only partly inside the portion is
+  never laid — exactly, with no slack that could move either end outward (an
+  NTSC clip ticks at 24000/1001, not the 23.976 Resolve shows). At 24 fps,
+  1.01–3.0 s is item frames 25 up to (not including) 72. A clip whose rate or
+  length Resolve will not report is refused, never trimmed on an estimate.
+  The clip goes onto V1 trimmed to those frames, picture and its own sound
+  together; the source file is untouched — the trim is an edit, not a cut
+  file, and the editor can still open the handles. A portion that holds no
+  whole frame, or ends past its clip, is refused before any timeline exists.
+  A portion never rides on provisional footage.
+- **`provisional: "approved" | "unreviewed"`** — footage standing in for the
+  shot's chosen take. Its Blue shot marker keeps its colour, tag and shot,
+  and gains `· PROVISIONAL — APPROVED` (or `UNREVIEWED`) in its name and the
+  same words at the head of its note; the outcome already there stays. No clip
+  colour. Read in a v1 package too: the studio has written it since before
+  v1.1.
+
+Cues, text tasks and narration are **never moved, retimed or dropped to fit a
+portion**. They are laid from the trimmed shot's first frame at their written
+lengths, exactly as before. The gate reads the built markers back:
+- a cue that runs past the end of its trimmed shot is named;
+- a cue that would START past it is not laid, and the gate fails with
+  `handoff incomplete`, carrying the line, its speaker and its written frame and
+  length so the editor can place it;
+- a text task the shorter shot leaves no room for is named.
+
+The build still never puts a line on the next shot's picture.
 
 ## Requirements
 
@@ -295,6 +342,53 @@ The full surface, with the behaviour each one guarantees.
    a stock marker is required when the manifest names a `stockIntent`; and a
    worklist the manifest names but which is not on disk is reported rather than
    silently passing.
+   **Portions and provisional footage (0.9.0)** — rows that appear only when
+   the package carries them, so a v1 package's table is 0.8.3's:
+   - `V1 trim <clip>`, one per portion: the SOURCE frames Resolve reports the clip
+     plays, `sourceStartFrame` to the exclusive `sourceEndFrame`, against the
+     portion's item frames [startFrame, endFrame) (0.9.0 round 4). A whole 120-frame
+     clip reads 0..119, so the end is exclusive.
+     - The start must be exact: no excluded footage at the head, no intended frame
+       lost. The end must never pass endFrame: no excluded footage at the tail.
+     - One frame short at the end passes only where the clip's rate and the
+       timeline's differ and Resolve reports at least one source frame laid (an
+       empty reported interval always FAILS). That is Resolve's conformance loss, and the row names it
+       in `detail` and `conformanceLoss`. A 24 fps clip on 23.976 loses its last
+       frame exactly as whole clips do (120 → 119). Two frames short, or one at
+       equal rates, FAILS and names the lost frames.
+     - The laid length must hold those source frames at these rates, ±1 timeline
+       frame. A length they cannot fill is a retime, and it FAILS.
+     - The clip must be the media-pool item whose File Path is the package's file;
+       the build and the gate both choose it by path, never by name.
+     - The row FAILS when the source frames are unreadable (never certified on a
+       conversion of the timeline offset), when the clip's rate or length was not
+       reported, or when the timeline rate is the template's rather than Resolve's.
+       A trim nobody could see, or could only estimate, is not certified.
+   - `A1 trim <clip>`: the SAME media-pool item's sound (matched by its unique id,
+     not its name) starts on its picture's frame and plays exactly the source frames
+     Resolve reports for the picture, for the same length: picture-to-sound offset
+     zero. A clip the media pool will not describe (sound or not) is `unverified`.
+     So is one whose picture's `V1 trim` did not pass. Unverified is a FAIL, never a
+     pass.
+   - `V1 clips follow each other`: no gap, no overlap, and no drift that adds up.
+     Every start is within ±1 of where the plan's lengths put it: a portion's
+     conformed length, floored as Resolve lays it, which every marker, cue and VO
+     line was placed by. The last clip's END is held to the same ±1 against where
+     the plan's lengths put the end, with drift carried through, so shortfalls that
+     add up at the tail fail. It is never certified past an uncertified trim.
+   - `provisional footage marked`: each provisional shot's marker is still its Blue,
+     tagged shot marker. Its name is exactly as built (outcome, then the label), its
+     note starts with the label, and an unapproved take keeps its outcome line. The
+     row names the shots in `detail`.
+   - `cues on trimmed shots as written`: reads the BUILT markers, looking for each
+     cue only inside its own shot's laid interval. Each cue on a trimmed shot must be
+     at its written frame and written length. A cue omitted, moved or retimed FAILS
+     the row, named. A cue written to start past the trimmed end is not laid: the row
+     says `handoff incomplete` and carries the line itself under `conflicts` (shot,
+     speaker, line, written frame and length, frames into its shot), for the editor
+     to place. The `cue markers` count row fails with it (`droppedByTrim`). It names,
+     without failing, a cue that keeps its length past the trimmed end and a text
+     task the shorter shot left no room for.
 
 5. `snapshot_timeline(out_path, timeline_name=None)` (0.7.0) — export a
    timeline (the current one by default) as **OTIO** to a NEW file, and return
@@ -375,9 +469,12 @@ The full surface, with the behaviour each one guarantees.
    the motion-graphics source and a `snapshot_timeline` export is the intended one.
 
 Plus `resolve_status` (with a `capabilities` block — `{"manifest":
-"oside-davinci/v1", "features": ["placements","cues","dry_run","verify_v2",
-"vo_track","look","text_tasks", …, "sfx_plan", "snapshot_stamp", "sfx_plan_project"], "sfxPlan": "oside-sfx-plan/v1", "version"}` — returned even when Resolve is unreachable, so OSIDE can compare
-before it relies on a feature), `launch_resolve`, `list_templates`, and
+"oside-davinci/v1", "manifests": ["oside-davinci/v1", "oside-davinci/v1.1"],
+"features": ["placements","cues","dry_run","verify_v2",
+"vo_track","look","text_tasks", …, "sfx_plan", "snapshot_stamp", "sfx_plan_project",
+"portions", "provisional_mark"], "sfxPlan": "oside-sfx-plan/v1", "version"}` — returned even when Resolve is unreachable, so OSIDE can compare
+before it relies on a feature; `manifest` stays the v1 name for readers of the
+0.8 block), `launch_resolve`, `list_templates`, and
 `export_template(kind)` (snapshot a live template project to `templates/`).
 One MCP prompt, `handoff`, carries the recipe below. Every tool declares MCP
 annotations (`readOnlyHint` / `destructiveHint` / `idempotentHint` /
@@ -395,6 +492,14 @@ manifest's project name): before that project exists, bins read `unknown —
 not imported yet`, `wouldBuild` is judged on disk and fps comes from the
 kind's template — Resolve being open on some other project no longer turns
 every file into `missing where:"bin"`.
+
+`pipeline.py --features` (0.9.0) is the studio's **pre-build check**: it
+prints `{"ok": true, "featuresOnly": true, "capabilities": {…}, "features":
+[…]}` and exits 0 — no manifest, no Resolve, no project touched. Run it before
+any timeline is made and refuse a package whose wanted features (`portions`,
+`provisional_mark`) are not listed. A reader older than 0.9.0 answers with a
+usage error, exit 2 and nothing on stdout: read that as "features not
+declared" and refuse.
 
 ## Self-test
 
@@ -528,7 +633,17 @@ appear in the tool's `error` field.
 | `outcome: failed` — `'X' now holds a..b, into this row's c..d: the clip laid before it ran long` | a conformed clip landed a frame longer than planned (accepted, within its tolerance) and now covers the next row's first frame; that row was NOT appended, because Resolve would have laid it at the track's tail | move that row a frame later in the plan (or trim the clip before it), then re-run with `resume=True` |
 | `no before-snapshot, so nothing was laid: …` | no before-snapshot to judge with: the export wrote 0 bytes, or failed outright (a disk error included) | check the disk has room and no modal is open in Resolve; retry |
 | `laid N clip(s) but the after-snapshot failed, so nothing is proven` / `… the before/after comparison could not run …` | the clips ARE on the track, but the after-export failed (a disk error included) or could not be compared, so nothing proves the other tracks are untouched; the report keeps `placed` and the ledger records them | check the other tracks by eye or with `snapshot_timeline`; the laid rows read `alreadyPlaced` on a re-run |
-| `Manifest not found` / `Not an oside-davinci/v1 manifest` | wrong path, or not a package this server understands | point at the package's `manifest.json`; compare `resolve_status().capabilities.manifest` |
+| `manifest.videos[i].portion must be an object with numeric `start` and `end` in seconds` | the portion is a string, a list, or one of its ends is missing, text, true/false or not a finite number — a hand edit or another producer | the studio writes `portion: {start, end}` in seconds on the original clip; fix it or re-export |
+| `manifest.videos[i].portion.start must be 0 or more seconds` | a negative start | re-export, or set the portion again in the studio |
+| `manifest.videos[i].portion.end must be after its start` | an empty or reversed portion | set the portion again in the studio, or clear it to lay the whole clip |
+| `manifest.videos[i].portion needs format oside-davinci/v1.1` | a portion in a package marked `oside-davinci/v1` — a 0.8 reader would lay the whole clip without a word | re-export from a studio that writes v1.1 for portions |
+| `manifest.videos[i].portion is on provisional footage` | a portion travels only with the shot's chosen take, never on stand-in footage | re-export; the studio drops the portion when the shot plays provisional footage |
+| `manifest.videos[i].provisional must be 'approved', 'unreviewed' or absent` | another word, a number or a list | the studio writes one of the two words, or leaves the key out |
+| `manifest.videos[i].portion … holds no whole frame of <clip> at its N fps` | the portion is shorter than one frame once its start rounds up and its end rounds down at the clip's own rate — refused before any timeline is made, dry run included. Offline the rate is only an estimate, so the plan WARNS instead | widen the portion in the studio, or clear it to lay the whole clip |
+| `manifest.videos[i].portion ends at … past the end of <clip> (N frames at R fps)` | the portion's end, in seconds and before any rounding, is past the clip the media pool holds — a different file under the same name, or a portion set on another take | set the portion again in the studio and re-export |
+| `manifest.videos[i].portion cannot be laid: the media pool's <clip> is not this package's file` | a clip of that name is in the bin, but none whose File Path is the package's file — a portion's clip is chosen by its path, never its name, so a namesake is never trimmed. Refused before any timeline is made; the dry run says `wouldBuild: false` | import the package again (import_package), then build again |
+| `manifest.videos[i].portion cannot be laid: Resolve did not report the frame rate or length of <clip>` | the media pool would not give the clip's own rate or frame count, and the file's VIDEO stream carries no frame count either — a length is never estimated (not from the container's duration, which runs to the end of its longest stream, nor from duration × rate, which can overstate variable-rate media), so its trim would be a guess — refused before any timeline is made; the dry run says `wouldBuild: false` with the same sentence (offline, where the pool was never asked, it lists it under `portionUnverifiable` and the build decides) | check the clip opens and plays in the Media Pool (relink it if offline), then build again |
+| `Manifest not found` / `Not an oside-davinci/v1 or v1.1 manifest` (0.8 and older: `Not an oside-davinci/v1 manifest`) | wrong path, or not a package this server understands — an older server says the second sentence for every v1.1 package, on purpose | point at the package's `manifest.json`; compare `resolve_status().capabilities.manifests`; a v1.1 package needs 0.9.0 or later |
 
 ## Contributing
 

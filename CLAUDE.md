@@ -1,7 +1,8 @@
 # oside-resolve-mcp
 
 The OSIDE studio → DaVinci Resolve bridge. A small, deterministic MCP server
-(Python, stdio, local only) that turns an `oside-davinci/v1` export package into
+(Python, stdio, local only) that turns an `oside-davinci/v1` (or, since 0.9.0,
+`v1.1`: selected portions and provisional footage) export package into
 a Resolve project — and, since 0.7.0, lays a spotted SFX pass onto an
 existing timeline. Five modules: `resolve_api.py` (the Resolve surface),
 `handoff.py` (the pure half — plan and gate, no Resolve imports), `sfx.py` (the
