@@ -959,11 +959,12 @@ def test_tool_annotations_prompt_and_capabilities():
     assert body.index("dry_run=True") < body.index("create_project(kind, name)")
     caps = server.capabilities()
     assert caps["manifest"] == "oside-davinci/v1"
-    assert caps["manifests"] == ["oside-davinci/v1", "oside-davinci/v1.1"]
+    assert caps["manifests"] == ["oside-davinci/v1", "oside-davinci/v1.1", "oside-davinci/v1.2"]
     assert caps["features"] == ["placements", "cues", "dry_run", "verify_v2", "vo_track",
                                 "look", "text_tasks", "verify_v3", "post_save", "cdl_envelope",
                                 "cdl_readback", "verify_json", "vo_lanes", "sfx_plan", "snapshot_stamp",
-                                "sfx_plan_project", "portions", "provisional_mark"]
+                                "sfx_plan_project", "portions", "provisional_mark",
+                                "shared_source", "picture_end"]
     assert caps["sfxPlan"] == "oside-sfx-plan/v1"
     assert caps["version"] == server._version() and caps["version"] != "0.0.0"
     # resolve_status hands the block back even when Resolve is unreachable
@@ -4769,7 +4770,7 @@ def test_v1_1_loads_and_any_other_format_is_still_refused():
         assert manifest["format"] == "oside-davinci/v1.1"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    for fmt in ("oside-davinci/v2", "oside-davinci/v1.2", "oside-davinci/v1.10", None):
+    for fmt in ("oside-davinci/v2", "oside-davinci/v1.3", "oside-davinci/v1.10", None):
         msg = _refusal(lambda m, fmt=fmt: m.__setitem__("format", fmt))
         assert msg.startswith("Not an oside-davinci/v1 or v1.1 manifest"), (fmt, msg)
     assert _readme_has("Not an oside-davinci/v1 or v1.1 manifest")
