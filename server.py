@@ -82,7 +82,8 @@ def _check_entries(manifest: dict, base: str) -> None:
        silently returns an ABSOLUTE path when `file` is absolute, and `../..`
        walks straight out — so a hand-built or malformed manifest could point
        imports at anything on disk.
-    2. No two entries share a basename. Resolve matches clips by name alone, so
+    2. No two different paths share a basename. In v1.2 several shots may
+       name the exact same video file. Otherwise Resolve matches by name alone, so
        colliding basenames mean the wrong media is laid twice and the right
        media never — and `apply_look` then grades whichever instance won the
        dict. OSIDE's exporter already guarantees uniqueness (lib/export/
@@ -105,8 +106,10 @@ def _check_entries(manifest: dict, base: str) -> None:
                 raise rapi.ResolveError(
                     f"Manifest entry {rel!r} resolves outside the package directory."
                 )
-            name = os.path.basename(rel).lower()
+            name = os.path.basename(rel).casefold()
             if name in seen:
+                if key == "videos" and manifest.get("format") == handoff.MANIFEST_FORMAT_V1_2 and seen[name] == rel:
+                    continue
                 raise rapi.ResolveError(
                     f"Two package files share the clip name {os.path.basename(rel)!r} "
                     f"({seen[name]} and {rel}) — Resolve matches clips by name alone, so "
@@ -120,10 +123,8 @@ def _load_manifest(manifest_path: str) -> tuple[dict, str]:
         raise rapi.ResolveError(f"Manifest not found: {manifest_path}")
     with open(manifest_path, encoding="utf-8") as f:
         manifest = json.load(f)
-    # v1 and v1.1 (0.9.0). Anything else keeps the old refusal's head, so a
-    # reader of either version names an unknown format the same way.
     if manifest.get("format") not in handoff.MANIFEST_FORMATS:
-        raise rapi.ResolveError(f"Not an oside-davinci/v1 or v1.1 manifest: {manifest_path}")
+        raise rapi.ResolveError(f"Not an oside-davinci/v1 or v1.1 manifest, nor a v1.2 manifest: {manifest_path}")
     _check_shape(manifest)
     base = os.path.dirname(os.path.abspath(manifest_path))
     _check_entries(manifest, base)
@@ -253,8 +254,8 @@ def _check_video_v1_1(manifest: dict, i: int, e: dict) -> None:
     """The two per-video keys v1.1 reads (0.9.0, OSIDE Package 5).
 
     `provisional` ('approved' | 'unreviewed', or absent) is read in v1 too: the
-    studio has written it since before v1.1. `portion` ({start, end} in seconds
-    on the original clip) is v1.1 only, never on provisional footage (the
+    studio has written it since before v1.1. `portion` ({start, end} on the
+    original clip) is v1.1 or later, never on provisional footage (the
     owner's ruling 3), start >= 0 and end > start. Whether it holds a whole
     frame and ends inside the clip needs the clip's own rate, so the plan
     decides that (handoff.portion_problem). Every sentence has a README row."""
@@ -266,12 +267,18 @@ def _check_video_v1_1(manifest: dict, i: int, e: dict) -> None:
     p = e.get("portion")
     if p is None:
         return
-    if not isinstance(p, dict) or not _number(p.get("start")) or not _number(p.get("end")):
+    picture_end = isinstance(p, dict) and p.get("end") == "picture"
+    if picture_end and manifest.get("format") != handoff.MANIFEST_FORMAT_V1_2:
+        raise rapi.ResolveError(
+            f'manifest.videos[{i}].portion.end "picture" needs format {handoff.MANIFEST_FORMAT_V1_2} '
+            '— re-export from the studio.'
+        )
+    if not isinstance(p, dict) or not _number(p.get("start")) or not (picture_end or _number(p.get("end"))):
         raise rapi.ResolveError(
             f"manifest.videos[{i}].portion must be an object with numeric `start` and `end` in seconds "
             f"(got {p!r})."
         )
-    if manifest.get("format") != handoff.MANIFEST_FORMAT_V1_1:
+    if manifest.get("format") == handoff.MANIFEST_FORMAT:
         raise rapi.ResolveError(
             f"manifest.videos[{i}].portion needs format {handoff.MANIFEST_FORMAT_V1_1} — a "
             f"{manifest.get('format')} reader would lay the whole clip; re-export from the studio."
@@ -285,7 +292,7 @@ def _check_video_v1_1(manifest: dict, i: int, e: dict) -> None:
         raise rapi.ResolveError(
             f"manifest.videos[{i}].portion.start must be 0 or more seconds (got {p['start']!r})."
         )
-    if p["end"] <= p["start"]:
+    if not picture_end and p["end"] <= p["start"]:
         raise rapi.ResolveError(
             f"manifest.videos[{i}].portion.end must be after its start (got start {p['start']!r}, "
             f"end {p['end']!r})."
@@ -466,16 +473,18 @@ def import_package(manifest_path: str) -> dict:
         media_pool = project.GetMediaPool()
 
         imported = {"videos": 0, "audio": 0}
+        expected = {"videos": 0, "audio": 0}
         for key in ("videos", "audio"):
             entries = manifest.get(key) or []
             if not entries:
                 continue
             bin_name = entries[0].get("bin") or ("VIDEOS" if key == "videos" else "VO")
             folder = rapi.ensure_bin(media_pool, bin_name)
-            items = rapi.import_into_bin(media_pool, folder, _abs_files(base, entries))
+            paths = list(dict.fromkeys(_abs_files(base, entries)))
+            expected[key] = len(paths)
+            items = rapi.import_into_bin(media_pool, folder, paths)
             imported[key] = len(items)
 
-        expected = {"videos": len(manifest.get("videos") or []), "audio": len(manifest.get("audio") or [])}
         # The two numbers used to sit side by side under an unconditional ok:true,
         # so a wholly failed ImportMedia reported success with imported.videos: 0
         # and pipeline.py's step() — which reads only `ok` — walked straight past
@@ -571,6 +580,14 @@ def _plan(manifest: dict, base: str, timeline_name: str, cues_on: bool,
             except (TypeError, ValueError):
                 fps, fps_source = _template_fps(manifest), "template"
             ctx = {"resolve": resolve, "project": project, "media_pool": media_pool, "by_name": by_name}
+            entries = handoff.VideoEntries(manifest)
+            chosen_by_path = {}
+            for i in entries.interval_indices:
+                path = os.path.join(base, videos[i]["file"])
+                if path not in chosen_by_path:
+                    chosen_by_path[path] = rapi.clip_for_path(video_bin, path)
+                if chosen_by_path[path] is not None:
+                    ctx.setdefault("portionItems", {})[i] = chosen_by_path[path]
 
             def bin_lookup(kind, fname):
                 return fname in by_name[kind]
@@ -593,12 +610,11 @@ def _plan(manifest: dict, base: str, timeline_name: str, cues_on: bool,
             def item_lookup(v, abs_path):  # noqa: F811 — the pool's answer beats the file's
                 # chosen by the package file's PATH, never its name (round 2):
                 # the build appends exactly the item decided here
-                item = rapi.clip_for_path(video_bin, abs_path)
+                item = chosen_by_path[abs_path]
                 if item is None:
                     if os.path.basename(abs_path) in by_name["videos"]:
                         return None, None, handoff.NOT_THE_PACKAGE_FILE
                     return offline_item_lookup(v, abs_path)
-                ctx.setdefault("portionItems", {})[os.path.basename(abs_path)] = item
                 # the item's OWN video frames, unconformed: the unit of a trim
                 return rapi.clip_fps(item), rapi.clip_video_frames(item), "resolve"
 
@@ -689,15 +705,18 @@ def build_timeline(manifest_path: str, timeline_name: str = "EDIT 01",
         # same list in the same order (rapi.build_timeline zips them)
         # A portion shot goes as clip-info with its item frames; every other
         # shot as the bare item, exactly as before 0.9.0.
-        trims = {os.path.basename(c["file"]): c["portion"] for c in plan["clips"] if c.get("portion")}
         # a trim goes out on the item its PATH chose in the plan (round 2)
+        entries = handoff.VideoEntries(manifest)
         chosen = ctx.get("portionItems") or {}
-        if any(f not in chosen for f in trims):
+        if any(i not in chosen for i in entries.interval_indices):
             raise rapi.ResolveError("A portion's media-pool item was not chosen by its file path — build again.")
-        items = [by_name["videos"][m["file"]] if m["file"] not in trims else
-                 {"mediaPoolItem": chosen[m["file"]],
-                  "startFrame": trims[m["file"]]["startFrame"], "endFrame": trims[m["file"]]["endFrame"]}
-                 for m in plan["markers"]]
+        items = []
+        for i, c in enumerate(plan["clips"]):
+            item = chosen[i] if i in chosen else by_name["videos"][os.path.basename(c["file"])]
+            portion = c.get("portion")
+            if portion:
+                item = {"mediaPoolItem": item, "startFrame": portion["startFrame"], "endFrame": portion["endFrame"]}
+            items.append(item)
         markers = [{"name": m["name"], "note": m["note"]} for m in plan["markers"]]
         timeline = rapi.build_timeline(project, media_pool, timeline_name, items, markers)
 
@@ -711,15 +730,14 @@ def build_timeline(manifest_path: str, timeline_name: str = "EDIT 01",
         # clips ACTUALLY landed on V1.
         observed = rapi.observe_timeline(timeline)
         tl_start = int(timeline.GetStartFrame())
-        landed = {it["name"]: it["start"] for it in observed["v1"]}
-        lengths = {it["name"]: it["duration"] for it in observed["v1"]}
-        for c in plan["clips"]:
-            fname = os.path.basename(c["file"])
-            c["startFrame"] = landed.get(fname)
-            c["durationFrames"] = lengths.get(fname, c["durationFrames"])
+        on_v1 = entries.observed(observed["v1"])
+        landed = {key: it["start"] for key, it in on_v1.items()}
+        lengths = {key: it["duration"] for key, it in on_v1.items()}
+        for key, c, marker in zip(entries.keys, plan["clips"], plan["markers"]):
+            c["startFrame"] = landed.get(key)
+            c["durationFrames"] = lengths.get(key, c["durationFrames"])
             c["durationSource"] = "timeline"
-        for m in plan["markers"]:
-            m["frame"] = landed.get(m["file"], m["frame"])
+            marker["frame"] = c["startFrame"]
         vo_on_disk = {os.path.basename(r["file"]): r["onDisk"] for r in plan["vo"]}
         vo_in_bin = {os.path.basename(r["file"]): r["inBin"] for r in plan["vo"]}
         plan["vo"] = handoff.vo_rows(manifest, landed, set(landed), vo_on_disk, vo_in_bin)
@@ -882,9 +900,11 @@ def verify_import(manifest_path: str, timeline_name: str | None = None, cues: bo
         # correctly refused to put a marker on the wrong shot [audit 2026-08-24].
         planned_cues = planned_tasks = tl_fps = None
         tl_fps_measured = False
+        entries = handoff.VideoEntries(manifest)
         if tl_observed:
-            landed = {it["name"]: it["start"] for it in tl_observed["v1"]}
-            lengths = {it["name"]: it["duration"] for it in tl_observed["v1"]}
+            on_v1 = entries.observed(tl_observed["v1"])
+            landed = {key: it["start"] for key, it in on_v1.items()}
+            lengths = {key: it["duration"] for key, it in on_v1.items()}
             fps_measured = True
             try:
                 fps = float(project.GetSetting("timelineFrameRate"))
@@ -904,7 +924,7 @@ def verify_import(manifest_path: str, timeline_name: str | None = None, cues: bo
         # 0.9.0: what each portion should have laid, at the clip's OWN rate,
         # read off the media pool — the gate compares the timeline to this.
         portions = authored_cues = authored_tasks = None
-        if tl_observed and any(handoff.has_portion(v) for v in manifest.get("videos") or []):
+        if tl_observed and entries.interval_indices:
             videos = manifest.get("videos") or []
             vbin = rapi.find_bin(media_pool, (videos[0].get("bin") if videos else None) or "VIDEOS")
             pool = rapi.clips_by_filename(vbin) if vbin else {}
@@ -912,10 +932,11 @@ def verify_import(manifest_path: str, timeline_name: str | None = None, cues: bo
             # build chose it — a namesake that wins a name lookup is never
             # what the gate expects (round 2)
             info = {}
-            for v in videos:
-                if not handoff.has_portion(v):
-                    continue
+            for i in entries.interval_indices:
+                v = videos[i]
                 name = os.path.basename(v["file"])
+                if name in info:
+                    continue  # one pool identity and one picture count per physical file
                 it = rapi.clip_for_path(vbin, os.path.join(base, v["file"]))
                 info[name] = ((rapi.clip_fps(it), rapi.clip_video_frames(it), rapi.clip_has_audio(it),
                                rapi.media_id(it)) if it is not None else

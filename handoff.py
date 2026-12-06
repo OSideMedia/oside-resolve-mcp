@@ -37,7 +37,8 @@ MANIFEST_FORMAT = "oside-davinci/v1"
 # package it would have laid wrong ("Not an oside-davinci/v1 manifest") — that
 # refusal is the old reader's only protection, and it is kept, not widened.
 MANIFEST_FORMAT_V1_1 = "oside-davinci/v1.1"
-MANIFEST_FORMATS = (MANIFEST_FORMAT, MANIFEST_FORMAT_V1_1)
+MANIFEST_FORMAT_V1_2 = "oside-davinci/v1.2"
+MANIFEST_FORMATS = (MANIFEST_FORMAT, MANIFEST_FORMAT_V1_1, MANIFEST_FORMAT_V1_2)
 FEATURES = ["placements", "cues", "dry_run", "verify_v2", "vo_track", "look", "text_tasks",
             # 0.5.0 — the gate now BINDS each marker to the shot it names, scores
             # cue/text rows against what the build intended to place rather than
@@ -80,7 +81,12 @@ FEATURES = ["placements", "cues", "dry_run", "verify_v2", "vo_track", "look", "t
             # 0.9.0 — provisional footage is named on its shot marker and note
             # (`PROVISIONAL — APPROVED` / `PROVISIONAL — UNREVIEWED`), in v1 and
             # v1.1 packages alike, and the gate reads the marker back.
-            "provisional_mark"]
+            "provisional_mark",
+            # 0.10.0 — one package video file can supply several independently
+            # trimmed timeline items in manifest order, each with its own sound.
+            "shared_source",
+            # 0.10.0 — an exclusive "picture" end uses the video's frame count.
+            "picture_end"]
 
 VERIFY_FORMAT = "oside-verify/1"
 VERIFY_SIDECAR = "verify.json"
@@ -102,12 +108,13 @@ def verify_sidecar(manifest: dict, observed: dict, result: dict, verified_at: st
     generationId (a hand-built manifest) is listed under `unkeyed` by file so
     nothing is silently dropped. Pure — the caller writes it."""
     tl = (observed or {}).get("timeline") or {}
-    v1 = {it.get("name"): it for it in (tl.get("v1") or [])}
+    entries = VideoEntries(manifest)
+    v1 = entries.observed(tl.get("v1") or [])
     clips: dict = {}
     unkeyed: list = []
-    for v in manifest.get("videos") or []:
+    for key, v in entries.by_key.items():
         name = os.path.basename(v.get("file", ""))
-        item = v1.get(name)
+        item = v1.get(key)
         row = {
             "file": name,
             "placed": item is not None,
@@ -353,6 +360,48 @@ def _basename(rel: str) -> str:
     return os.path.basename(rel or "")
 
 
+class VideoEntries:
+    """Identify an edit by manifest position when its source has several uses.
+
+    A unique basename is already an unambiguous key (also used by the v1
+    planning APIs). A pin or CSV row for a repeated file needs its shot fields.
+    """
+    def __init__(self, manifest):
+        self.videos = manifest.get("videos") or []
+        names = [_basename(v["file"]) for v in self.videos]
+        self.by_name = {}
+        for i, name in enumerate(names):
+            self.by_name.setdefault(name, []).append(i)
+        self.keys = [i if len(self.by_name[name]) > 1 else name for i, name in enumerate(names)]
+        self.by_key = dict(zip(self.keys, self.videos))
+        self.trimmed = {key for key, v in self.by_key.items() if has_portion(v)}
+        self.interval_indices = [i for i, key in enumerate(self.keys) if isinstance(key, int) or key in self.trimmed]
+
+    def target(self, reference):
+        name = _basename(reference.get("videoFile"))
+        candidates = self.by_name.get(name, [])
+        if len(candidates) <= 1:
+            return name
+        fields = ("sceneIndex", "shotIndex", "sceneName", "shotNumber")
+        matches = [i for i in candidates if all(
+            str(self.videos[i].get(k)) == str(reference[k])
+            for k in fields if reference.get(k) not in (None, "")
+        )]
+        return matches[0] if len(matches) == 1 else None
+
+    def observed(self, v1):
+        """Align repeated names by V1 position. Count and order have their own gate rows."""
+        items = {it["name"]: it for it in v1}
+        for i, key in enumerate(self.keys):
+            if isinstance(key, int) and i < len(v1) and v1[i]["name"] == _basename(self.videos[i]["file"]):
+                items[key] = v1[i]
+        return {key: items[key] for key in self.keys if key in items}
+
+
+def _row_key(row):
+    return row.get("videoIndex", row.get("file"))
+
+
 PROVISIONAL_KINDS = ("approved", "unreviewed")
 PROVISIONAL_NOTE = {
     "approved": "approved provisional footage stands in for this shot's chosen take; exported on purpose.",
@@ -451,7 +500,8 @@ def has_portion(v: dict) -> bool:
     return isinstance(v, dict) and v.get("portion") is not None
 
 
-def portion_item_frames(start_s: float, end_s: float, item_fps: float) -> tuple[int, int]:
+def portion_item_frames(start_s: float, end_s: float | str, item_fps: float,
+                        item_frames: int | None = None) -> tuple[int, int | None]:
     """A portion's seconds → (startFrame, endFrame) in the ITEM's own frames,
     endFrame EXCLUSIVE (AppendToTimeline's clip-info unit; measured 2026-08-16:
     endFrame 47 lands 47 frames).
@@ -463,7 +513,8 @@ def portion_item_frames(start_s: float, end_s: float, item_fps: float) -> tuple[
     bound outward. `start == end` after rounding is an interval with no whole
     frame — the caller refuses it."""
     rate = _exact_rate(item_fps)
-    return math.ceil(_exact(start_s) * rate), math.floor(_exact(end_s) * rate)
+    end = item_frames if end_s == "picture" else math.floor(_exact(end_s) * rate)
+    return math.ceil(_exact(start_s) * rate), end
 
 
 def portion_lay(start_frame: int, end_frame: int, item_fps: float, timeline_fps: float) -> dict:
@@ -498,13 +549,16 @@ def portion_problem(index: int, v: dict, start_frame: int, end_frame: int, item_
 
     The end is held against the clip in SECONDS, unrounded (round 1): rounding
     the end down first let a portion ending 0.01 s past a 4 s clip pass."""
-    p = v["portion"]
+    p = v.get("portion") or {"start": 0, "end": "picture"}
     name = _basename(v.get("file"))
     if end_frame <= start_frame:
+        if p["end"] == "picture":
+            return (f"manifest.videos[{index}].portion from {_secs(p['start'])} s to picture end holds no "
+                    f"whole frame of {name} at its {float(item_fps):g} fps — move the start earlier.")
         return (f"manifest.videos[{index}].portion {_secs(p['start'])}–{_secs(p['end'])} s holds no whole "
                 f"frame of {name} at its {float(item_fps):g} fps — widen the portion in the studio, or clear it "
                 "to lay the whole clip.")
-    if item_frames is not None and _exact(p["end"]) * _exact_rate(item_fps) > int(item_frames):
+    if p["end"] != "picture" and item_frames is not None and _exact(p["end"]) * _exact_rate(item_fps) > int(item_frames):
         return (f"manifest.videos[{index}].portion ends at {_secs(p['end'])} s, past the end of {name} "
                 f"({int(item_frames)} frames at {float(item_fps):g} fps) — set the portion again in the studio.")
     return None
@@ -539,11 +593,14 @@ def portion_row(index: int, manifest: dict, v: dict, item_fps: float | None, ite
     frames are then ESTIMATED at the timeline rate for the plan's positions and
     flagged. A dry run warns; a real build REFUSES (`unverifiable`) before any
     append, and the gate never certifies an estimate."""
-    p = v["portion"]
+    # A shared whole entry is appended bare, but the gate still needs the
+    # interval and pool identity it should read back for that occurrence.
+    p = v.get("portion") or {"start": 0, "end": "picture"}
     estimated = not item_fps
     rate = float(item_fps) if item_fps else float(timeline_fps)
-    s, e = portion_item_frames(p["start"], p["end"], rate)
-    lay = portion_lay(s, e, rate, timeline_fps)
+    s, e = portion_item_frames(p["start"], p["end"], rate, item_frames)
+    lay = portion_lay(s, e, rate, timeline_fps) if e is not None else {
+        "length": None, "leftOffset": None, "in": None, "out": None, "tolerance": PORTION_TOLERANCE}
     row = {"shot": display_name(manifest, v), "file": _basename(v.get("file")),
            "start": p["start"], "end": p["end"], "startFrame": s, "endFrame": e,
            "itemFps": rate, "itemFpsSource": "estimate (timeline rate)" if estimated else rate_source,
@@ -557,7 +614,7 @@ def portion_row(index: int, manifest: dict, v: dict, item_fps: float | None, ite
         row["unverifiable"] = portion_not_package_file(index, v)
     elif estimated or item_frames is None:
         row["unverifiable"] = portion_unverifiable(index, v)
-    problem = portion_problem(index, v, s, e, rate, item_frames)
+    problem = portion_problem(index, v, s, e, rate, item_frames) if e is not None else None
     if problem and estimated:
         row["warning"] = problem + " (estimated at the timeline rate — the build decides at the clip's own)"
     elif problem:
@@ -565,13 +622,13 @@ def portion_row(index: int, manifest: dict, v: dict, item_fps: float | None, ite
     return row
 
 
-def no_frame_reason(vf: str | None, starts_by_file: dict, start) -> str:
+def no_frame_reason(vf: str | int | None, starts_by_file: dict, start) -> str:
     """WHY a row has no frame — the clip is not on V1, or it IS planned but its
     position cannot be computed because a clip before it has no measurable
     duration. Before 0.6.0 both cases said "shot has no clip on V1", so an
     offline dry run without ffprobe blamed a clip that was on disk and planned
     (audit 2026-09-06 RM-11); `durationSource: "unknown"` was the only tell."""
-    if not vf or vf not in starts_by_file:
+    if vf not in starts_by_file:
         return "no frame (shot has no clip on V1)"
     if start is None:
         return ("frame unknown — the clip is planned on V1 but a clip before it has no "
@@ -607,7 +664,7 @@ def vo_rows(manifest: dict, starts_by_file: dict, planned_files: set,
     `VO PINS 2`, `VO PINS 3`… and which take lands where is decided at build
     time against the real track, never guessed here."""
     rows = []
-    videos_by_file = {_basename(v["file"]): v for v in (manifest.get("videos") or [])}
+    entries = VideoEntries(manifest)
     for a in manifest.get("audio") or []:
         fname = _basename(a["file"])
         common = {
@@ -617,15 +674,15 @@ def vo_rows(manifest: dict, starts_by_file: dict, planned_files: set,
         placements = a.get("placements") or []
         laid = False
         for p in placements:
-            vf = _basename(p.get("videoFile") or "")
-            if vf and vf in planned_files:
+            key = entries.target(p)
+            if key in planned_files:
                 laid = True
-                v = videos_by_file.get(vf)
+                v = entries.by_key.get(key)
                 rows.append({
                     **common, "track": VO_PINS_TRACK_NAME, "mode": "underShot",
-                    "targetShot": display_name(manifest, v) if v else vf,
+                    "targetShot": display_name(manifest, v) if v else key,
                     "targetFile": p.get("videoFile"),
-                    "startFrame": starts_by_file.get(vf),
+                    "startFrame": starts_by_file.get(key),
                 })
         if not laid:
             reason = "no placements (board-wide VO)" if not placements else "pinned shot has no clip in this package"
@@ -645,15 +702,16 @@ def cue_rows(manifest: dict, cues: list, starts_by_file: dict, durations_by_file
     when the cue carries no estimate. A cue whose shot has no clip on the
     timeline gets frame None and is reported, not placed.
     """
-    videos_by_file = {_basename(v["file"]): v for v in (manifest.get("videos") or [])}
+    entries = VideoEntries(manifest)
     colors = cue_color_map(c["speaker"] for c in cues)
     cursor_by_file: dict = {}
     rows = []
     for c in cues:
         vf = _basename(c.get("videoFile") or "")
-        v = videos_by_file.get(vf)
-        start = starts_by_file.get(vf) if vf else None
-        shot_len = durations_by_file.get(vf) if vf else None
+        key = entries.target(c)
+        v = entries.by_key.get(key)
+        start = starts_by_file.get(key)
+        shot_len = durations_by_file.get(key)
         duration = seconds_to_frames(c.get("estSeconds"), fps)
         duration_source = "estimate"
         if duration is None:
@@ -665,14 +723,15 @@ def cue_rows(manifest: dict, cues: list, starts_by_file: dict, durations_by_file
         shot = display_name(manifest, v) if v else (vf or None)
         row = {
             "shot": shot, "file": vf or None, "duration": duration,
+            **({"videoIndex": key} if isinstance(key, int) else {}),
             "durationSource": duration_source, "color": colors[c["speaker"]],
             "name": c["speaker"], "note": c["line"],
         }
-        if start is None or vf not in starts_by_file:
+        if start is None:
             rows.append({**row, "frame": None, "limit": None,
-                         "reason": no_frame_reason(vf, starts_by_file, start)})
+                         "reason": no_frame_reason(key, starts_by_file, start)})
             continue
-        offset = cursor_by_file.get(vf, CUE_FRAME_OFFSET)
+        offset = cursor_by_file.get(key, CUE_FRAME_OFFSET)
         # NEVER LET A CUE LAND PAST ITS OWN CLIP. text_task_rows has enforced
         # this since 0.4.0 and the changelog gives the reason — "a marker sitting
         # on the next shot would tell the editor to title the wrong picture,
@@ -686,7 +745,7 @@ def cue_rows(manifest: dict, cues: list, starts_by_file: dict, durations_by_file
             rows.append({**row, "frame": None, "limit": None,
                          "reason": "no room left in this shot for its dialogue"})
             continue
-        cursor_by_file[vf] = offset + (duration or 1)
+        cursor_by_file[key] = offset + (duration or 1)
         rows.append({**row, "frame": start + offset,
                      "limit": (start + shot_len) if shot_len is not None else None})
     return rows
@@ -708,22 +767,24 @@ def text_task_rows(manifest: dict, tasks: list, cue_marker_rows: list,
     also gets None WITH ITS REASON: a marker sitting on the next shot would tell
     the editor to title the wrong picture, which is worse than no marker.
     """
-    videos_by_file = {_basename(v["file"]): v for v in (manifest.get("videos") or [])}
+    entries = VideoEntries(manifest)
     # the first frame each file is free from, after its cues have been laid
     free_from: dict = {}
     for c in cue_marker_rows:
-        vf = c.get("file")
-        if not vf or c.get("frame") is None:
+        key = _row_key(c)
+        if key is None or c.get("frame") is None:
             continue
         end = int(c["frame"]) + max(1, int(c.get("duration") or 1))
-        free_from[vf] = max(free_from.get(vf, 0), end)
+        free_from[key] = max(free_from.get(key, 0), end)
 
     rows = []
     for t in tasks:
         vf = _basename(t.get("videoFile") or "")
-        v = videos_by_file.get(vf)
-        start = starts_by_file.get(vf) if vf else None
-        shot_len = durations_by_file.get(vf) if vf else None
+        key = entries.target(t)
+        v = entries.by_key.get(key)
+        start = starts_by_file.get(key)
+        shot_len = durations_by_file.get(key)
+        identity = {"videoIndex": key} if isinstance(key, int) else {}
         name = f"Text: {t['text']}"
         note = "; ".join(x for x in (
             t["text"] and f'"{t["text"]}"',
@@ -731,27 +792,27 @@ def text_task_rows(manifest: dict, tasks: list, cue_marker_rows: list,
             "lay this as a title over the clip — the generation deliberately did not render it",
         ) if x)
 
-        if start is None or vf not in starts_by_file:
-            rows.append({"shot": (display_name(manifest, v) if v else (vf or None)),
+        if start is None:
+            rows.append({**identity, "shot": (display_name(manifest, v) if v else (vf or None)),
                          "file": vf or None, "frame": None, "limit": None,
                          "name": name, "note": note,
-                         "reason": no_frame_reason(vf, starts_by_file, start)})
+                         "reason": no_frame_reason(key, starts_by_file, start)})
             continue
 
-        offset = max(free_from.get(vf, 0) - start, TEXT_TASK_FRAME_OFFSET)
+        offset = max(free_from.get(key, 0) - start, TEXT_TASK_FRAME_OFFSET)
         frame = start + offset
         # never let a task land past its own clip
         if shot_len is not None and offset >= shot_len:
-            rows.append({"shot": display_name(manifest, v) if v else vf, "file": vf,
+            rows.append({**identity, "shot": display_name(manifest, v) if v else vf, "file": vf,
                          "frame": None, "limit": None, "name": name, "note": note,
                          "reason": "no free frame inside this shot (its cues fill it)"})
             continue
-        free_from[vf] = start + offset + 1
+        free_from[key] = start + offset + 1
         # `limit` carries this decision through to add_text_task_markers. The
         # planner's guard alone was not enough: the 12-frame placement nudge knew
         # nothing about the clip and walked a correctly-planned task onto the next
         # shot anyway, reporting it `placed` [audit 2026-08-24].
-        rows.append({"shot": display_name(manifest, v) if v else vf, "file": vf,
+        rows.append({**identity, "shot": display_name(manifest, v) if v else vf, "file": vf,
                      "frame": frame, "name": name, "note": note,
                      "limit": (start + shot_len) if shot_len is not None else None})
     return rows
@@ -772,29 +833,47 @@ def plan_timeline(manifest: dict, base: str, timeline_name: str, cues: list,
     duration_lookup(video_entry, abs_path) -> (frames | None, source_str)
     target_project: {"name", "exists", "current"} when the caller named one
     item_lookup(video_entry, abs_path) -> (item_fps | None, item_frames | None, source_str)
-        asked ONLY for a video carrying a `portion` (0.9.0): the clip's own
+        asked for a portion or a shared source: the clip's own
         rate and length decide its item frames. A package without portions
         never calls it, so its plan is the 0.8.3 plan byte for byte.
     """
-    videos = manifest.get("videos") or []
+    entries = VideoEntries(manifest)
+    videos = entries.videos
     audio = manifest.get("audio") or []
     unknown = bin_unknown
 
     clips, missing, durations = [], [], []
+    intervals = []
+    source_info = {}
     for i, v in enumerate(videos):
         fname = _basename(v["file"])
         abs_path = os.path.join(base, v["file"])
         on_disk = os.path.isfile(abs_path)
         in_bin = bin_lookup("videos", fname)
-        dur, src = duration_lookup(v, abs_path)
         portion = None
-        if has_portion(v):
+        if i in entries.interval_indices:
             # A PORTION'S LENGTH, NOT THE CLIP'S, sets every later start, VO pin
             # and cue frame. The whole-clip length stays on the row for the
             # reader (`clipFrames`).
-            ifps, iframes, isrc = item_lookup(v, abs_path) if item_lookup else (None, None, "unknown")
-            portion = portion_row(i, manifest, v, ifps, iframes, isrc, fps)
-            whole, dur, src = dur, portion["length"], "portion"
+            if abs_path not in source_info:
+                source_info[abs_path] = item_lookup(v, abs_path) if item_lookup else (None, None, "unknown")
+            ifps, iframes, isrc = source_info[abs_path]
+            interval = portion_row(i, manifest, v, ifps, iframes, isrc, fps)
+            if isinstance(entries.keys[i], int):
+                interval["videoIndex"] = i
+            intervals.append(interval)
+            dur, src = interval["length"], isrc
+            if has_portion(v):
+                portion = interval
+                src = "portion"
+                if isinstance(entries.keys[i], int) or portion["end"] == "picture":
+                    # The whole source length shown beside this edit is also
+                    # measured on the picture, even when audio runs longer.
+                    whole = portion_lay(0, iframes, ifps, fps)["length"] if iframes is not None and ifps else None
+                else:
+                    whole, _ = duration_lookup(v, abs_path)
+        else:
+            dur, src = duration_lookup(v, abs_path)
         durations.append(dur)
         if not on_disk:
             missing.append({"file": v["file"], "where": "disk"})
@@ -818,10 +897,10 @@ def plan_timeline(manifest: dict, base: str, timeline_name: str, cues: list,
     # only clips that will actually be appended count as targets: the build
     # reads the BIN, so the bin decides when Resolve is there; the disk stands
     # in for it when it is not
-    planned = {_basename(c["file"]) for c in clips
+    planned = {key for key, c in zip(entries.keys, clips)
                if c["inBin"] is True or (c["inBin"] is not False and c["onDisk"])}
-    starts_by_file = {_basename(c["file"]): c["startFrame"] for c in clips if _basename(c["file"]) in planned}
-    durations_by_file = {_basename(c["file"]): c["durationFrames"] for c in clips}
+    starts_by_file = {key: c["startFrame"] for key, c in zip(entries.keys, clips) if key in planned}
+    durations_by_file = dict(zip(entries.keys, durations))
 
     a_on_disk, a_in_bin = {}, {}
     for a in audio:
@@ -836,8 +915,8 @@ def plan_timeline(manifest: dict, base: str, timeline_name: str, cues: list,
 
     sw = shot_word(manifest)
     markers = []
-    for c, v in zip(clips, videos):
-        if _basename(c["file"]) not in planned:
+    for key, c, v in zip(entries.keys, clips, videos):
+        if key not in planned:
             continue
         note = v.get("description") or ""
         if v.get("vo"):
@@ -866,7 +945,7 @@ def plan_timeline(manifest: dict, base: str, timeline_name: str, cues: list,
         }
         if c["startFrame"] is None:
             # RM-11: a row without a frame says why, never a bare null
-            row["reason"] = no_frame_reason(_basename(c["file"]), starts_by_file, None)
+            row["reason"] = no_frame_reason(key, starts_by_file, None)
         markers.append(row)
 
     vo = vo_rows(manifest, starts_by_file, planned, a_on_disk, a_in_bin)
@@ -879,21 +958,22 @@ def plan_timeline(manifest: dict, base: str, timeline_name: str, cues: list,
     )
 
     portion_rows = [c["portion"] for c in clips if c.get("portion")]
-    problems = [r["problem"] for r in portion_rows if r.get("problem")]
+    problems = [r["problem"] for r in intervals if r.get("problem")]
     # A portion whose clip rate or length Resolve would not give: the real
     # build refuses it before any append (round 1). Connected, the plan says
     # so with wouldBuild False; offline the pool was never asked, so it warns.
-    unverifiable = [r["unverifiable"] for r in portion_rows if r.get("unverifiable")]
+    unverifiable = [r["unverifiable"] for r in intervals if r.get("unverifiable")]
     would_build = (not missing and len(planned) == len(videos) and not problems
-                   and not (unverifiable and resolve_connected))
+                   and not (unverifiable and resolve_connected)
+                   and all(r["endFrame"] is not None for r in intervals))
     extra = {}
     if portion_rows:
         # keys only a package WITH portions carries, so a v1 plan is unchanged
         extra["portions"] = portion_rows
-        if problems:
-            extra["portionProblems"] = problems
-        if unverifiable:
-            extra["portionUnverifiable"] = unverifiable
+    if problems:
+        extra["portionProblems"] = problems
+    if unverifiable:
+        extra["portionUnverifiable"] = unverifiable
     return {
         "timeline": timeline_name,
         "resolveConnected": resolve_connected,
@@ -1003,7 +1083,7 @@ def evaluate_verify(manifest: dict, cues: list, observed: dict, cues_expected: b
     audio_names = [_basename(a["file"]) for a in audio]
 
     report = {}
-    for key, names, present in (("videos", video_names, observed.get("binVideos")),
+    for key, names, present in (("videos", list(dict.fromkeys(video_names)), observed.get("binVideos")),
                                 ("audio", audio_names, observed.get("binAudio"))):
         present = set(present or [])
         missing = [n for n in names if n not in present]
@@ -1040,9 +1120,8 @@ def evaluate_verify(manifest: dict, cues: list, observed: dict, cues_expected: b
     # holds one clip per frame, so a second head take is appended loose by
     # design — those rows pass on presence and report where the take sits.
     # Takes are looked for on every audio track; the row names the track.
-    v1_start = {}
-    for it in v1:
-        v1_start.setdefault(it["name"], it["start"])
+    entries = VideoEntries(manifest)
+    v1_start = {key: it["start"] for key, it in entries.observed(v1).items()}
     audio_by_name: dict = {}   # name -> [(start, track label)]
     for tr in audio_tracks:
         label = f"A{tr.get('index')} {tr.get('name') or ''}".strip()
@@ -1053,9 +1132,9 @@ def evaluate_verify(manifest: dict, cues: list, observed: dict, cues_expected: b
         found = audio_by_name.get(fname, [])
         targets = []
         for p in a.get("placements") or []:
-            vf = _basename(p.get("videoFile") or "")
-            if vf and vf in v1_start:
-                targets.append((vf, v1_start[vf]))
+            key = entries.target(p)
+            if key in v1_start:
+                targets.append((_basename(p["videoFile"]), v1_start[key]))
         pinned = bool(targets)
         if not targets:
             targets = [("head", 0)]
@@ -1126,7 +1205,7 @@ def evaluate_verify(manifest: dict, cues: list, observed: dict, cues_expected: b
                           rule=f"a pinned take on its own frame may not be over {VO_LENGTH_SLACK} frames short")
 
     shot_frames = sorted(f for f, m in markers.items() if _is_shot_marker(m))
-    expected_frames = sorted(v1_start[n] for n in video_names if n in v1_start)
+    expected_frames = sorted(v1_start.values())
     check("shot markers", len(video_names), len(shot_frames), len(shot_frames) == len(video_names))
     # RM-10: unapproved takes on V1 are NAMED in the gate — an advisory row
     # (pass stays true: OSIDE exported them on purpose and warned), so the
@@ -1146,10 +1225,9 @@ def evaluate_verify(manifest: dict, cues: list, observed: dict, cues_expected: b
     # mis-zipped build (markers stamped onto the wrong clips) visible.
     sw = shot_word(manifest)
     expected_named = {}
-    for v in manifest.get("videos") or []:
-        n = _basename(v["file"])
-        if n in v1_start:
-            expected_named[v1_start[n]] = f"{sw} {v.get('shotNumber', '?')}"
+    for key, v in entries.by_key.items():
+        if key in v1_start:
+            expected_named[v1_start[key]] = f"{sw} {v.get('shotNumber', '?')}"
     # Only TAGGED markers are held to the naming contract. A bare Blue marker
     # from a pre-0.2 timeline still counts as a shot marker (README: "a bare Blue
     # marker from a pre-0.2 timeline still counts"), and those were written
@@ -1236,14 +1314,16 @@ def portion_expectations(manifest: dict, item_info: dict, timeline_fps: float,
     not Resolve's, so the conformed interval is an estimate and nothing is
     certified on it (round 1)."""
     rows = []
-    for i, v in enumerate(manifest.get("videos") or []):
-        if not has_portion(v):
-            continue
+    entries = VideoEntries(manifest)
+    for i in entries.interval_indices:
+        v = entries.videos[i]
         ifps, iframes, audio, mid, src = (tuple(item_info.get(_basename(v.get("file"))) or ())
                                           + (None,) * 5)[:5]
         row = portion_row(i, manifest, v, ifps, iframes, src or "resolve", timeline_fps,
                           timeline_fps_measured=timeline_fps_measured, media_id=mid)
         row["hasAudio"] = audio
+        if isinstance(entries.keys[i], int):
+            row["videoIndex"] = i
         rows.append(row)
     return rows
 
@@ -1356,23 +1436,25 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
                           marker, cue and VO line was placed by) put it, the
                           last clip's END too (round 5), and only once every
                           portion's trim is certified"""
-    wanted = [v for v in manifest.get("videos") or [] if has_portion(v)]
-    if not wanted:
+    entries = VideoEntries(manifest)
+    if not entries.interval_indices:
         return
     tol = PORTION_TOLERANCE
-    by_file = {r["file"]: r for r in (portions or [])}
-    on_v1 = {it["name"]: it for it in v1}
+    by_entry = {_row_key(r): r for r in (portions or [])}
+    on_v1 = entries.observed(v1)
     a1_items = (audio_tracks[0].get("items") or []) if audio_tracks else []
-    rule = ("item frames [startFrame, endFrame) of the clip's own rate (start rounded up, exclusive end rounded "
-            "down), held against the source frames Resolve reports [sourceStartFrame, sourceEndFrame): the "
+    rule = ("held against the source frames Resolve reports [sourceStartFrame, sourceEndFrame): the "
             "start exactly, the end never past endFrame; one frame short at the end only where the clip's rate "
             "and the timeline's differ — Resolve's conformance loss, named — and the laid length holding those "
             f"source frames within ±{tol} timeline frame")
     uncertified = {}
-    for v in wanted:
-        name = _basename(v.get("file"))
-        r = by_file.get(name)
-        it = on_v1.get(name)
+    for i in entries.interval_indices:
+        key = entries.keys[i]
+        name = _basename(entries.videos[i]["file"])
+        if isinstance(key, int):
+            name = f"{name} (videos[{i}])"
+        r = by_entry.get(key)
+        it = on_v1.get(key)
         if r is None:
             uncertified[name] = "the clip's own frame rate was not read, so the intended frames are unknown"
             check(f"V1 trim {name}", "the portion's item frames", None, False, detail=uncertified[name])
@@ -1390,9 +1472,11 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
             uncertified[name] = "laid off its portion: " + ", ".join(misses)
         named = (f"Resolve conformance dropped source frame {loss[0]} (one frame) — the same loss whole clips "
                  f"show at {float(r['itemFps']):g} fps on a {float(r['timelineFps']):g} fps timeline") if loss else ""
+        bounds = "exclusive end at the picture's frame count" if r["end"] == "picture" else "exclusive end rounded down"
         check(f"V1 trim {name}", want, found, not reason and not misses, shot=r["shot"],
               startFrame=r["startFrame"], endFrame=r["endFrame"], itemFps=r["itemFps"],
-              itemFpsSource=r.get("itemFpsSource"), timelineFps=r.get("timelineFps"), tolerance=tol, rule=rule,
+              itemFpsSource=r.get("itemFpsSource"), timelineFps=r.get("timelineFps"), tolerance=tol,
+              rule=f"item frames [startFrame, endFrame) of the clip's own rate (start rounded up, {bounds}), {rule}",
               **({"laid": {"start": it["start"], "duration": it["duration"], "leftOffset": it.get("leftOffset")}}
                  if it is not None else {}),
               **({"conformanceLoss": loss} if loss else {}),
@@ -1453,12 +1537,12 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
     # as planned. A whole clip contributes what it laid; no claim is made on
     # it. A portion whose trim is not certified certifies no position after it
     # (round 1).
-    names = [_basename(v.get("file")) for v in manifest.get("videos") or []]
+    names = entries.by_name
     seq = sorted(v1, key=lambda x: x["start"])
     problems, cursor, expected_cursor = [], 0, 0.0
     for name, why in uncertified.items():
         problems.append(f"{name}: its trim is not certified ({why})")
-    for it in seq:
+    for i, it in enumerate(seq):
         if it["start"] != cursor:
             problems.append(f"{it['name']} starts at {it['start']}, "
                             f"{'a gap' if it['start'] > cursor else 'an overlap'} after frame {cursor}")
@@ -1467,8 +1551,9 @@ def _portion_checks(check, manifest: dict, v1: list, audio_tracks: list, portion
             if abs(round(drift, 6)) > tol:
                 problems.append(f"{it['name']} starts at {it['start']}, {round(drift, 3):+g} from where the "
                                 f"planned lengths put it ({round(expected_cursor, 3):g})")
-            r = by_file.get(it["name"])
-            expected_cursor += int(r["length"]) if r is not None else int(it["duration"])
+            key = i if len(entries.by_name[it["name"]]) > 1 else it["name"]
+            r = by_entry.get(key)
+            expected_cursor += int(r["length"]) if r and r["length"] is not None else int(it["duration"])
         else:
             expected_cursor += int(it["duration"])
         cursor = it["start"] + int(it["duration"])
@@ -1498,11 +1583,10 @@ def _provisional_check(check, manifest: dict, v1_start: dict, markers: dict) -> 
         return
     sw = shot_word(manifest)
     expected, found, wrong = {}, {}, []
-    for v in videos:
-        name = _basename(v.get("file"))
-        if name not in v1_start:
+    for key, v in VideoEntries(manifest).by_key.items():
+        if key not in v1_start:
             continue
-        frame = v1_start[name]
+        frame = v1_start[key]
         label = provisional_label(v)
         m = markers.get(frame) or {}
         mname = m.get("name") or ""
@@ -1548,13 +1632,14 @@ def authored_rows(manifest: dict, cues: list, tasks: list, starts_by_file: dict,
     not the trim's doing. The gate holds the built markers to this (round 1,
     ruling 6). Untrimmed shots plan exactly as the build planned them. A clip
     whose length was not read plans with no end at all (its trim row fails)."""
-    trimmed = {_basename(v.get("file")) for v in manifest.get("videos") or [] if has_portion(v)}
+    trimmed = VideoEntries(manifest).trimmed
     whole = dict(durations_by_file)
     for f in trimmed:
         whole.pop(f, None)
     for r in portions or []:
-        if r["file"] in trimmed and r.get("itemFrames") is not None and timeline_fps:
-            whole[r["file"]] = portion_lay(0, int(r["itemFrames"]), r["itemFps"], timeline_fps)["length"]
+        key = _row_key(r)
+        if key in trimmed and r.get("itemFrames") is not None and timeline_fps:
+            whole[key] = portion_lay(0, int(r["itemFrames"]), r["itemFps"], timeline_fps)["length"]
     cue_list = cue_rows(manifest, cues or [], starts_by_file, whole, fps)
     return cue_list, text_task_rows(manifest, tasks or [], cue_list, starts_by_file, whole)
 
@@ -1565,9 +1650,9 @@ def _dropped_by_trim(manifest: dict, authored_cues: list | None, planned_cues: l
     cue list, so they pair by position."""
     if not authored_cues or planned_cues is None or len(authored_cues) != len(planned_cues):
         return []
-    trimmed = {_basename(v.get("file")) for v in manifest.get("videos") or [] if has_portion(v)}
+    trimmed = VideoEntries(manifest).trimmed
     return [a for a, p in zip(authored_cues, planned_cues)
-            if a.get("file") in trimmed and a.get("frame") is not None and p.get("frame") is None]
+            if _row_key(a) in trimmed and a.get("frame") is not None and p.get("frame") is None]
 
 
 def _trimmed_cues_check(check, manifest: dict, v1: list, markers: dict, authored_cues: list | None,
@@ -1579,21 +1664,23 @@ def _trimmed_cues_check(check, manifest: dict, v1: list, markers: dict, authored
     always green. A cue that runs past the trimmed end keeps its length and is
     named, not failed; so is a text task the shorter shot left no room for.
     Added only for a package carrying portions."""
-    trimmed = {_basename(v.get("file")) for v in manifest.get("videos") or [] if has_portion(v)}
+    entries = VideoEntries(manifest)
+    trimmed = entries.trimmed
     if not trimmed or (authored_cues is None and authored_text_tasks is None):
         return
     # each trimmed shot's BUILT interval: a cue is looked for only there, so a
     # namesake line on the next shot is that shot's cue, never this one's
     # (round 2, Codex 2026-12-01)
-    span = {it["name"]: (int(it["start"]), int(it["start"]) + int(it["duration"])) for it in v1}
+    span = {key: (int(it["start"]), int(it["start"]) + int(it["duration"]))
+            for key, it in entries.observed(v1).items()}
     pool = sorted(((int(f), m) for f, m in markers.items() if _is_cue_marker(m)), key=lambda x: x[0])
     used: set = set()
     wrong, named, conflicts, ok = [], [], [], 0
-    written = [c for c in authored_cues or [] if c.get("file") in trimmed and c.get("frame") is not None]
+    written = [c for c in authored_cues or [] if _row_key(c) in trimmed and c.get("frame") is not None]
     for c in written:
         who = f"{c.get('shot')}: {c.get('name')} \"{c.get('note')}\""
         want_at, want_len = int(c["frame"]), max(1, int(c.get("duration") or 1))
-        begin, end = span.get(c["file"], (None, None))
+        begin, end = span.get(_row_key(c), (None, None))
         same = [(f, m) for f, m in pool if f not in used and begin is not None and begin <= f < end
                 and m.get("name") == c.get("name") and (m.get("note") or "") == (c.get("note") or "")]
         hit = min(same, key=lambda x: abs(x[0] - want_at), default=None)
@@ -1628,7 +1715,7 @@ def _trimmed_cues_check(check, manifest: dict, v1: list, markers: dict, authored
             named.append(f"{who} — runs {want_at + want_len - end} frame(s) past the end of its trimmed shot, "
                          "kept at its written length")
     for a, p in zip(authored_text_tasks or [], planned_text_tasks or []):
-        if a.get("file") in trimmed and a.get("frame") is not None and p.get("frame") is None:
+        if _row_key(a) in trimmed and a.get("frame") is not None and p.get("frame") is None:
             named.append(f"{a.get('shot')}: {a.get('name')} — no marker: {p.get('reason') or 'no room'}; the "
                          "whole clip had room, the trimmed shot does not")
     check("cues on trimmed shots as written", len(written), ok, not wrong, notAsWritten=wrong, named=named,
