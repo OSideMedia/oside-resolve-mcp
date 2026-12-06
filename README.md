@@ -1,4 +1,4 @@
-[![version](https://img.shields.io/badge/version-0.9.0-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.10.0-blue)](CHANGELOG.md)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![DaVinci Resolve](https://img.shields.io/badge/DaVinci%20Resolve-Studio%2021.1%20(measured)-e8552d)](https://www.blackmagicdesign.com/products/davinciresolve)
 [![platform](https://img.shields.io/badge/platform-MCP%20%7C%20Claude%20Code-8a3ffc)](https://modelcontextprotocol.io)
@@ -98,9 +98,9 @@ optional and described under [The tools](#the-tools).
 
 ### v1.1: a selected portion, and provisional footage (0.9.0)
 
-Two optional keys per video. A package that carries a `portion` anywhere is
-`"format": "oside-davinci/v1.1"`; so is one carrying provisional footage when
-the studio writes it. Everything else stays `oside-davinci/v1`, and this
+Two optional keys per video. The studio writes v1.1 for numeric portions and
+provisional footage unless the package uses a v1.2 feature below. A package
+using none of these features stays `oside-davinci/v1`, and this
 reader builds a v1 package exactly as 0.8.3 did. **A reader older than 0.9.0
 refuses a v1.1 package** (`Not an oside-davinci/v1 manifest`) — that refusal
 is what stops an old reader laying a whole clip where a portion was chosen.
@@ -142,6 +142,27 @@ lengths, exactly as before. The gate reads the built markers back:
 - a text task the shorter shot leaves no room for is named.
 
 The build still never puts a line on the next shot's picture.
+
+### v1.2 shared footage and picture ends (0.10.0)
+
+The studio writes `"format": "oside-davinci/v1.2"` when shots share a source
+file or a portion uses `"end": "picture"`. Before the build, it checks
+`pipeline.py --features` for each feature the package uses.
+
+- **`shared_source`** allows multiple video entries to name the exact same
+  `file`. Resolve imports the file once. Each entry becomes an independently
+  editable item in manifest order, with its own source points and native
+  sound. An entry without a portion lays the whole clip. The gate checks each
+  occurrence against the path-selected media-pool item and compares its A1
+  source interval, timeline start and length with its picture.
+- **`picture_end`** allows a portion such as `{"start": 1.01, "end": "picture"}`.
+  The start rounds up at the source rate. The exclusive end is the first
+  video stream's frame count. For a 97-frame take at 24 fps this sends
+  `[25, 97)` and includes frame 96. The reader uses the pool's picture count
+  or the existing first-video-stream `nb_frames` probe. A numeric end still
+  rounds inward and must fall within the picture before rounding. Longer
+  audio does not extend the permitted cut. All edits reference the original
+  packaged media.
 
 ## Requirements
 
@@ -469,10 +490,10 @@ The full surface, with the behaviour each one guarantees.
    the motion-graphics source and a `snapshot_timeline` export is the intended one.
 
 Plus `resolve_status` (with a `capabilities` block — `{"manifest":
-"oside-davinci/v1", "manifests": ["oside-davinci/v1", "oside-davinci/v1.1"],
+"oside-davinci/v1", "manifests": ["oside-davinci/v1", "oside-davinci/v1.1", "oside-davinci/v1.2"],
 "features": ["placements","cues","dry_run","verify_v2",
 "vo_track","look","text_tasks", …, "sfx_plan", "snapshot_stamp", "sfx_plan_project",
-"portions", "provisional_mark"], "sfxPlan": "oside-sfx-plan/v1", "version"}` — returned even when Resolve is unreachable, so OSIDE can compare
+"portions", "provisional_mark", "shared_source", "picture_end"], "sfxPlan": "oside-sfx-plan/v1", "version"}` — returned even when Resolve is unreachable, so OSIDE can compare
 before it relies on a feature; `manifest` stays the v1 name for readers of the
 0.8 block), `launch_resolve`, `list_templates`, and
 `export_template(kind)` (snapshot a live template project to `templates/`).
@@ -497,7 +518,7 @@ every file into `missing where:"bin"`.
 prints `{"ok": true, "featuresOnly": true, "capabilities": {…}, "features":
 […]}` and exits 0 — no manifest, no Resolve, no project touched. Run it before
 any timeline is made and refuse a package whose wanted features (`portions`,
-`provisional_mark`) are not listed. A reader older than 0.9.0 answers with a
+`provisional_mark`, `shared_source`, `picture_end`) are not listed. A reader older than 0.9.0 answers with a
 usage error, exit 2 and nothing on stdout: read that as "features not
 declared" and refuse.
 
@@ -595,7 +616,7 @@ appear in the tool's `error` field.
 | `Resolve laid N clip(s) on V1 but M were sent — timeline 'X' is incomplete` | Resolve dropped a clip during the append (an unreadable or offline source is the usual cause). The build stops rather than stamping shot markers onto the wrong pictures and reporting success | check every file opens in Resolve, then rebuild with a new `timeline_name` |
 | `Could not make 'X' the current timeline — refusing to build into whichever timeline is open instead` | Resolve refused the timeline switch. The build refuses rather than appending into whatever was current — a template project ships with timelines of its own | close any modal, retry with a new `timeline_name` |
 | `Resolve imported fewer files than the package names (...)` | `ImportMedia` returned fewer items than paths given | check the media opens in Resolve (codec, drive mounted), then re-run `import_package` |
-| `Two package files share the clip name 'X'` | two manifest entries have the same basename — Resolve matches clips by name alone, so one would silently stand in for the other | re-export from the studio (its exporter numbers colliding names) |
+| `Two package files share the clip name 'X'` | distinct paths have the same case-insensitive basename, or the package repeats a file outside the v1.2 shared-video form | re-export shared video entries as v1.2 with the identical path, and give distinct files distinct basenames |
 | `Manifest entry 'X' is an absolute path` / `resolves outside the package directory` | a hand-built or malformed manifest points outside its own package | make every `file` relative to the manifest |
 | `manifest.project must be an object with a `name`` | `project` is a string or a number — a hand edit, or a producer that is not the studio | re-export the package; the studio writes `project: {id, name, …}` |
 | `Unknown kind 'X' — templates.json knows …` | the manifest's `kind` has no template; before 2026-09-06 a dry run blessed it and only `create_project` refused | use a listed kind, or add a template (`export_template`) and its `templates.json` row |
@@ -643,7 +664,10 @@ appear in the tool's `error` field.
 | `manifest.videos[i].portion ends at … past the end of <clip> (N frames at R fps)` | the portion's end, in seconds and before any rounding, is past the clip the media pool holds — a different file under the same name, or a portion set on another take | set the portion again in the studio and re-export |
 | `manifest.videos[i].portion cannot be laid: the media pool's <clip> is not this package's file` | a clip of that name is in the bin, but none whose File Path is the package's file — a portion's clip is chosen by its path, never its name, so a namesake is never trimmed. Refused before any timeline is made; the dry run says `wouldBuild: false` | import the package again (import_package), then build again |
 | `manifest.videos[i].portion cannot be laid: Resolve did not report the frame rate or length of <clip>` | the media pool would not give the clip's own rate or frame count, and the file's VIDEO stream carries no frame count either — a length is never estimated (not from the container's duration, which runs to the end of its longest stream, nor from duration × rate, which can overstate variable-rate media), so its trim would be a guess — refused before any timeline is made; the dry run says `wouldBuild: false` with the same sentence (offline, where the pool was never asked, it lists it under `portionUnverifiable` and the build decides) | check the clip opens and plays in the Media Pool (relink it if offline), then build again |
-| `Manifest not found` / `Not an oside-davinci/v1 or v1.1 manifest` (0.8 and older: `Not an oside-davinci/v1 manifest`) | wrong path, or not a package this server understands — an older server says the second sentence for every v1.1 package, on purpose | point at the package's `manifest.json`; compare `resolve_status().capabilities.manifests`; a v1.1 package needs 0.9.0 or later |
+| `manifest.videos[i].portion.end "picture" needs format oside-davinci/v1.2` | a v1 or v1.1 manifest uses the picture-end sentinel | re-export from a studio that writes v1.2 for picture ends |
+| `manifest.videos[i].portion from … s to picture end holds no whole frame` | the rounded start reaches or exceeds the measured picture frame count | move the start earlier to include at least one whole frame |
+| `Manifest not found` | the manifest path does not name a file | point at the package's `manifest.json` |
+| `Not an oside-davinci/v1 or v1.1 manifest, nor a v1.2 manifest` | the installed reader does not recognize the format. Version 0.9.0 reports `Not an oside-davinci/v1 or v1.1 manifest` for v1.2 | compare the format with `capabilities().manifests`. Use 0.10.0 or later for v1.2 |
 
 ## Contributing
 

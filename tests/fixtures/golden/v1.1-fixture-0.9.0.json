@@ -1,0 +1,575 @@
+{
+ "dryOffline": {
+  "timeline": "EDIT 01",
+  "resolveConnected": false,
+  "targetProject": null,
+  "voTrack": "VO",
+  "fps": 23.976,
+  "fpsSource": "template",
+  "clips": [
+   {
+    "index": 1,
+    "shot": "scene 1 shot 1A",
+    "shotNumber": "1A",
+    "file": "videos/scene01_shot1A.mp4",
+    "onDisk": true,
+    "inBin": "unknown — Resolve not connected",
+    "durationFrames": null,
+    "durationSource": "unknown",
+    "startFrame": 0
+   },
+   {
+    "index": 2,
+    "shot": "scene 1 shot 2",
+    "shotNumber": "2",
+    "file": "videos/scene01_shot2.mp4",
+    "onDisk": true,
+    "inBin": "unknown — Resolve not connected",
+    "durationFrames": 46,
+    "durationSource": "portion",
+    "clipFrames": null,
+    "portion": {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "start": 1.01,
+     "end": 3.0,
+     "startFrame": 25,
+     "endFrame": 71,
+     "itemFps": 23.976,
+     "itemFpsSource": "estimate (timeline rate)",
+     "itemFrames": null,
+     "timelineFps": 23.976,
+     "length": 46,
+     "leftOffset": 25,
+     "in": 25.0,
+     "out": 71.0,
+     "tolerance": 1,
+     "unverifiable": "manifest.videos[1].portion cannot be laid: Resolve did not report the frame rate or length of scene01_shot2.mp4, so its frames would be a guess — check the clip opens in Resolve, then build again."
+    },
+    "startFrame": null
+   },
+   {
+    "index": 3,
+    "shot": "scene 2 shot 1",
+    "shotNumber": "1",
+    "file": "videos/scene02_shot1.mp4",
+    "onDisk": true,
+    "inBin": "unknown — Resolve not connected",
+    "durationFrames": null,
+    "durationSource": "unknown",
+    "startFrame": null
+   }
+  ],
+  "markers": [
+   {
+    "frame": 0,
+    "color": "Blue",
+    "duration": 1,
+    "name": "shot 1A · PROVISIONAL — APPROVED",
+    "note": "PROVISIONAL — APPROVED — approved provisional footage stands in for this shot's chosen take; exported on purpose.\nAda enters the diner.",
+    "shot": "scene 1 shot 1A",
+    "file": "scene01_shot1A.mp4",
+    "outcome": "approved",
+    "provisional": "approved"
+   },
+   {
+    "frame": null,
+    "color": "Blue",
+    "duration": 1,
+    "name": "shot 2 · PENDING TAKE",
+    "note": "UNAPPROVED TAKE (outcome: pending) — exported on purpose, not a dailies verdict.\nAda and Ben at the counter.",
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "outcome": "pending",
+    "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+   },
+   {
+    "frame": null,
+    "color": "Blue",
+    "duration": 1,
+    "name": "shot 1 · PENDING TAKE · PROVISIONAL — UNREVIEWED",
+    "note": "PROVISIONAL — UNREVIEWED — unreviewed provisional footage stands in for this shot's chosen take; nobody has reviewed it yet.\nUNAPPROVED TAKE (outcome: pending) — exported on purpose, not a dailies verdict.\nBen crosses the street.",
+    "shot": "scene 2 shot 1",
+    "file": "scene02_shot1.mp4",
+    "outcome": "pending",
+    "provisional": "unreviewed",
+    "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+   }
+  ],
+  "vo": [
+   {
+    "file": "vo/vo01_narrator.mp3",
+    "label": "Narrator",
+    "onDisk": true,
+    "inBin": "unknown — Resolve not connected",
+    "track": "VO",
+    "mode": "atHead",
+    "targetShot": null,
+    "targetFile": null,
+    "startFrame": 0,
+    "reason": "no placements (board-wide VO)"
+   },
+   {
+    "file": "vo/vo02_scene01-shot2_ada.mp3",
+    "label": "Ada",
+    "onDisk": true,
+    "inBin": "unknown — Resolve not connected",
+    "track": "VO PINS",
+    "mode": "underShot",
+    "targetShot": "scene 1 shot 2",
+    "targetFile": "videos/scene01_shot2.mp4",
+    "startFrame": null
+   },
+   {
+    "file": "vo/vo03_scene02-shot9_ben.mp3",
+    "label": "Ben",
+    "onDisk": true,
+    "inBin": "unknown — Resolve not connected",
+    "track": "VO",
+    "mode": "atHead",
+    "targetShot": null,
+    "targetFile": null,
+    "startFrame": 0,
+    "reason": "pinned shot has no clip in this package"
+   }
+  ],
+  "cueMarkers": [
+   {
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "duration": 24,
+    "durationSource": "estimate",
+    "color": "Cyan",
+    "name": "Ada",
+    "note": "Two coffees, please.",
+    "frame": null,
+    "limit": null,
+    "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+   },
+   {
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "duration": 24,
+    "durationSource": "estimate",
+    "color": "Green",
+    "name": "Ben",
+    "note": "Make mine black.",
+    "frame": null,
+    "limit": null,
+    "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+   },
+   {
+    "shot": "scene 2 shot 1",
+    "file": "scene02_shot1.mp4",
+    "duration": 48,
+    "durationSource": "estimate",
+    "color": "Green",
+    "name": "Ben",
+    "note": "I never liked this town, Ada.",
+    "frame": null,
+    "limit": null,
+    "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+   }
+  ],
+  "textTaskMarkers": [
+   {
+    "shot": "scene 1 shot 1A",
+    "file": "scene01_shot1A.mp4",
+    "frame": 2,
+    "name": "Text: OPEN ALL NIGHT",
+    "note": "\"OPEN ALL NIGHT\"; shot 1A; lay this as a title over the clip — the generation deliberately did not render it",
+    "limit": null
+   },
+   {
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "frame": null,
+    "limit": null,
+    "name": "Text: CLOSED",
+    "note": "\"CLOSED\"; shot 2; lay this as a title over the clip — the generation deliberately did not render it",
+    "reason": "frame unknown — the clip is planned on V1 but a clip before it has no measurable duration (durationSource unknown: is ffprobe on PATH?)"
+   }
+  ],
+  "missing": [],
+  "wouldBuild": true,
+  "portions": [
+   {
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "start": 1.01,
+    "end": 3.0,
+    "startFrame": 25,
+    "endFrame": 71,
+    "itemFps": 23.976,
+    "itemFpsSource": "estimate (timeline rate)",
+    "itemFrames": null,
+    "timelineFps": 23.976,
+    "length": 46,
+    "leftOffset": 25,
+    "in": 25.0,
+    "out": 71.0,
+    "tolerance": 1,
+    "unverifiable": "manifest.videos[1].portion cannot be laid: Resolve did not report the frame rate or length of scene01_shot2.mp4, so its frames would be a guess — check the clip opens in Resolve, then build again."
+   }
+  ],
+  "portionUnverifiable": [
+   "manifest.videos[1].portion cannot be laid: Resolve did not report the frame rate or length of scene01_shot2.mp4, so its frames would be a guess — check the clip opens in Resolve, then build again."
+  ],
+  "cuesEnabled": true,
+  "cuesFile": "dialogue-cues.csv",
+  "textTasksFile": "text-tasks.csv",
+  "sidecarWarnings": [],
+  "resolveError": "Resolve connection disabled (OSIDE_RESOLVE_OFFLINE is set)."
+ },
+ "dryConnected": {
+  "timeline": "EDIT 01",
+  "resolveConnected": true,
+  "targetProject": null,
+  "voTrack": "VO",
+  "fps": 23.976,
+  "fpsSource": "resolve",
+  "clips": [
+   {
+    "index": 1,
+    "shot": "scene 1 shot 1A",
+    "shotNumber": "1A",
+    "file": "videos/scene01_shot1A.mp4",
+    "onDisk": true,
+    "inBin": true,
+    "durationFrames": 120,
+    "durationSource": "resolve",
+    "startFrame": 0
+   },
+   {
+    "index": 2,
+    "shot": "scene 1 shot 2",
+    "shotNumber": "2",
+    "file": "videos/scene01_shot2.mp4",
+    "onDisk": true,
+    "inBin": true,
+    "durationFrames": 46,
+    "durationSource": "portion",
+    "clipFrames": 96,
+    "portion": {
+     "shot": "scene 1 shot 2",
+     "file": "scene01_shot2.mp4",
+     "start": 1.01,
+     "end": 3.0,
+     "startFrame": 25,
+     "endFrame": 72,
+     "itemFps": 24.0,
+     "itemFpsSource": "resolve",
+     "itemFrames": 96,
+     "timelineFps": 23.976,
+     "length": 46,
+     "leftOffset": 24,
+     "in": 24.975,
+     "out": 71.928,
+     "tolerance": 1
+    },
+    "startFrame": 120
+   },
+   {
+    "index": 3,
+    "shot": "scene 2 shot 1",
+    "shotNumber": "1",
+    "file": "videos/scene02_shot1.mp4",
+    "onDisk": true,
+    "inBin": true,
+    "durationFrames": 200,
+    "durationSource": "resolve",
+    "startFrame": 166
+   }
+  ],
+  "markers": [
+   {
+    "frame": 0,
+    "color": "Blue",
+    "duration": 1,
+    "name": "shot 1A · PROVISIONAL — APPROVED",
+    "note": "PROVISIONAL — APPROVED — approved provisional footage stands in for this shot's chosen take; exported on purpose.\nAda enters the diner.",
+    "shot": "scene 1 shot 1A",
+    "file": "scene01_shot1A.mp4",
+    "outcome": "approved",
+    "provisional": "approved"
+   },
+   {
+    "frame": 120,
+    "color": "Blue",
+    "duration": 1,
+    "name": "shot 2 · PENDING TAKE",
+    "note": "UNAPPROVED TAKE (outcome: pending) — exported on purpose, not a dailies verdict.\nAda and Ben at the counter.",
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "outcome": "pending"
+   },
+   {
+    "frame": 166,
+    "color": "Blue",
+    "duration": 1,
+    "name": "shot 1 · PENDING TAKE · PROVISIONAL — UNREVIEWED",
+    "note": "PROVISIONAL — UNREVIEWED — unreviewed provisional footage stands in for this shot's chosen take; nobody has reviewed it yet.\nUNAPPROVED TAKE (outcome: pending) — exported on purpose, not a dailies verdict.\nBen crosses the street.",
+    "shot": "scene 2 shot 1",
+    "file": "scene02_shot1.mp4",
+    "outcome": "pending",
+    "provisional": "unreviewed"
+   }
+  ],
+  "vo": [
+   {
+    "file": "vo/vo01_narrator.mp3",
+    "label": "Narrator",
+    "onDisk": true,
+    "inBin": true,
+    "track": "VO",
+    "mode": "atHead",
+    "targetShot": null,
+    "targetFile": null,
+    "startFrame": 0,
+    "reason": "no placements (board-wide VO)"
+   },
+   {
+    "file": "vo/vo02_scene01-shot2_ada.mp3",
+    "label": "Ada",
+    "onDisk": true,
+    "inBin": true,
+    "track": "VO PINS",
+    "mode": "underShot",
+    "targetShot": "scene 1 shot 2",
+    "targetFile": "videos/scene01_shot2.mp4",
+    "startFrame": 120
+   },
+   {
+    "file": "vo/vo03_scene02-shot9_ben.mp3",
+    "label": "Ben",
+    "onDisk": true,
+    "inBin": true,
+    "track": "VO",
+    "mode": "atHead",
+    "targetShot": null,
+    "targetFile": null,
+    "startFrame": 0,
+    "reason": "pinned shot has no clip in this package"
+   }
+  ],
+  "cueMarkers": [
+   {
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "duration": 24,
+    "durationSource": "estimate",
+    "color": "Cyan",
+    "name": "Ada",
+    "note": "Two coffees, please.",
+    "frame": 121,
+    "limit": 166
+   },
+   {
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "duration": 24,
+    "durationSource": "estimate",
+    "color": "Green",
+    "name": "Ben",
+    "note": "Make mine black.",
+    "frame": 145,
+    "limit": 166
+   },
+   {
+    "shot": "scene 2 shot 1",
+    "file": "scene02_shot1.mp4",
+    "duration": 48,
+    "durationSource": "estimate",
+    "color": "Green",
+    "name": "Ben",
+    "note": "I never liked this town, Ada.",
+    "frame": 167,
+    "limit": 366
+   }
+  ],
+  "textTaskMarkers": [
+   {
+    "shot": "scene 1 shot 1A",
+    "file": "scene01_shot1A.mp4",
+    "frame": 2,
+    "name": "Text: OPEN ALL NIGHT",
+    "note": "\"OPEN ALL NIGHT\"; shot 1A; lay this as a title over the clip — the generation deliberately did not render it",
+    "limit": 120
+   },
+   {
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "frame": null,
+    "limit": null,
+    "name": "Text: CLOSED",
+    "note": "\"CLOSED\"; shot 2; lay this as a title over the clip — the generation deliberately did not render it",
+    "reason": "no free frame inside this shot (its cues fill it)"
+   }
+  ],
+  "missing": [],
+  "wouldBuild": true,
+  "portions": [
+   {
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "start": 1.01,
+    "end": 3.0,
+    "startFrame": 25,
+    "endFrame": 72,
+    "itemFps": 24.0,
+    "itemFpsSource": "resolve",
+    "itemFrames": 96,
+    "timelineFps": 23.976,
+    "length": 46,
+    "leftOffset": 24,
+    "in": 24.975,
+    "out": 71.928,
+    "tolerance": 1
+   }
+  ],
+  "cuesEnabled": true,
+  "cuesFile": "dialogue-cues.csv",
+  "textTasksFile": "text-tasks.csv",
+  "sidecarWarnings": []
+ },
+ "buildClips": [
+  {
+   "index": 1,
+   "shot": "scene 1 shot 1A",
+   "shotNumber": "1A",
+   "file": "videos/scene01_shot1A.mp4",
+   "onDisk": true,
+   "inBin": true,
+   "durationFrames": 120,
+   "durationSource": "timeline",
+   "startFrame": 0
+  },
+  {
+   "index": 2,
+   "shot": "scene 1 shot 2",
+   "shotNumber": "2",
+   "file": "videos/scene01_shot2.mp4",
+   "onDisk": true,
+   "inBin": true,
+   "durationFrames": 47,
+   "durationSource": "timeline",
+   "clipFrames": 96,
+   "portion": {
+    "shot": "scene 1 shot 2",
+    "file": "scene01_shot2.mp4",
+    "start": 1.01,
+    "end": 3.0,
+    "startFrame": 25,
+    "endFrame": 72,
+    "itemFps": 24.0,
+    "itemFpsSource": "resolve",
+    "itemFrames": 96,
+    "timelineFps": 23.976,
+    "length": 46,
+    "leftOffset": 24,
+    "in": 24.975,
+    "out": 71.928,
+    "tolerance": 1
+   },
+   "startFrame": 120
+  },
+  {
+   "index": 3,
+   "shot": "scene 2 shot 1",
+   "shotNumber": "1",
+   "file": "videos/scene02_shot1.mp4",
+   "onDisk": true,
+   "inBin": true,
+   "durationFrames": 200,
+   "durationSource": "timeline",
+   "startFrame": 167
+  }
+ ],
+ "appendCalls": [
+  [
+   {
+    "bare": "scene01_shot1A.mp4"
+   }
+  ],
+  [
+   {
+    "clipInfo": [
+     "endFrame",
+     "startFrame"
+    ],
+    "item": "scene01_shot2.mp4",
+    "startFrame": 25,
+    "endFrame": 72
+   }
+  ],
+  [
+   {
+    "bare": "scene02_shot1.mp4"
+   }
+  ],
+  [
+   {
+    "clipInfo": [
+     "endFrame",
+     "mediaType",
+     "recordFrame",
+     "startFrame",
+     "trackIndex"
+    ],
+    "item": "vo01_narrator.mp3",
+    "startFrame": 0,
+    "endFrame": 288,
+    "mediaType": 2,
+    "trackIndex": 2
+   }
+  ],
+  [
+   {
+    "clipInfo": [
+     "endFrame",
+     "mediaType",
+     "recordFrame",
+     "startFrame",
+     "trackIndex"
+    ],
+    "item": "vo02_scene01-shot2_ada.mp3",
+    "startFrame": 0,
+    "endFrame": 74,
+    "mediaType": 2,
+    "trackIndex": 3
+   }
+  ],
+  [
+   {
+    "clipInfo": [
+     "endFrame",
+     "mediaType",
+     "recordFrame",
+     "startFrame",
+     "trackIndex"
+    ],
+    "item": "vo03_scene02-shot9_ben.mp3",
+    "startFrame": 0,
+    "endFrame": 48,
+    "mediaType": 2,
+    "trackIndex": 2
+   }
+  ],
+  [
+   {
+    "clipInfo": [
+     "endFrame",
+     "mediaType",
+     "recordFrame",
+     "startFrame",
+     "trackIndex"
+    ],
+    "item": "vo03_scene02-shot9_ben.mp3",
+    "startFrame": 0,
+    "endFrame": 48,
+    "mediaType": 2,
+    "trackIndex": 2
+   }
+  ]
+ ]
+}

@@ -34,10 +34,11 @@ import json
 import sys
 
 import server
+from handoff import MANIFEST_FORMAT_V1_2
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="oside-davinci/v1 or v1.1 package → Resolve project")
+    ap = argparse.ArgumentParser(description="oside-davinci/v1, v1.1 or v1.2 package → Resolve project")
     ap.add_argument("manifest", nargs="?", help="path to the package's manifest.json")
     ap.add_argument("--name", help="Resolve project name (default: the board name)")
     ap.add_argument("--timeline", default="EDIT 01", help="timeline name (default: EDIT 01)")
@@ -99,7 +100,12 @@ def _run(args, report: dict, step, manifest: dict, cues: bool) -> int:
         report["dryRun"] = True
         report["ok"] = bool(step("plan", plan) and plan.get("wouldBuild"))
         if plan.get("ok") and not plan.get("wouldBuild"):
-            report["error"] = f"plan: {len(plan.get('missing') or [])} package file(s) missing — see steps.plan.missing"
+            missing = plan.get("missing") or []
+            unknown = plan["plan"].get("portionUnverifiable")
+            if manifest["format"] == MANIFEST_FORMAT_V1_2 and unknown and not missing:
+                report["error"] = "plan: " + " ".join(unknown)
+            else:
+                report["error"] = f"plan: {len(missing)} package file(s) missing — see steps.plan.missing"
         print(json.dumps(report))
         return 0 if report["ok"] else 1
 

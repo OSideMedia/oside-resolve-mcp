@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0 — 2026-12-05
+
+### Added — shared sources and picture ends (OSIDE Package 6, reader)
+
+- **One file can cover several shots in v1.2.** Import counts physical
+  files. Each shot lays a separate timeline item with its own source interval
+  and native audio. The plan, shot markers, pinned narration and post-save
+  gate follow the individual entries in manifest order.
+- **`portion.end` accepts `"picture"` in v1.2.** The exclusive end is the
+  first video stream's measured frame count. A numeric cut still rounds
+  inward and an end past the picture is refused.
+- **`pipeline.py --features` advertises `shared_source` and `picture_end`.**
+  The loader continues to accept v1 and v1.1 and reserves the two new forms
+  for v1.2.
+
 ## 0.9.0 — 2026-12-01
 
 ### Added — selected portions and provisional footage (OSIDE Package 5, part R)

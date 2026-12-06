@@ -444,11 +444,11 @@ class FakeMediaPool:
                 lane = tl._tracks[track]
                 end = max((x.GetStart() + x.GetDuration() for x in lane), default=tl.GetStartFrame())
                 length = rapi.clip_duration_frames(it)
-                item = FakeItem(it.GetName(), end, length)
+                item = FakeItem(it.GetName(), end, length, media=it)
                 lane.append(item)
                 out.append(item)
                 if not audio_only and it.GetClipProperty("Type") == "Video + Audio":
-                    tl._tracks[("audio", 1)].append(FakeItem(it.GetName(), end, length, embedded=True))
+                    tl._tracks[("audio", 1)].append(FakeItem(it.GetName(), end, length, media=it, embedded=True))
         return out
 
 
@@ -4745,6 +4745,20 @@ def test_a_v1_package_builds_byte_identically_to_0_8_3():
                         {"bare": "scene02_shot1.mp4"}], calls[0]
 
 
+def test_a_v1_1_package_builds_byte_identically_to_0_9_0():
+    """Recorded with 508be3b's reader and fakes, using the v1 golden scenario."""
+    path, tmp = _v1_1_package()
+    try:
+        scenario = json.loads(_v1_scenario(path))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    baseline = dict(dryOffline=scenario["dryOffline"]["plan"], dryConnected=scenario["dryConnected"]["plan"],
+                    buildClips=scenario["build"]["plan"]["clips"], appendCalls=scenario["appendCalls"])
+    actual = (json.dumps(baseline, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
+    with open(os.path.join(HERE, "fixtures", "golden", "v1.1-fixture-0.9.0.json"), "rb") as f:
+        assert actual == f.read()
+
+
 def test_v1_1_loads_and_any_other_format_is_still_refused():
     """Ruling 4: the reader reads v1 and v1.1. RED on 0.8.3 (44d2f00), the
     old-reader protection itself: `Not an oside-davinci/v1 manifest`. A format
@@ -5704,6 +5718,227 @@ def test_a_v1_1_dry_run_offline_plans_the_portion_at_an_estimated_rate():
                          "shot 1 · PENDING TAKE · PROVISIONAL — UNREVIEWED"], names
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# Package 6. The fake imports the empty fixture files from disk before each
+# shared-source build. Its import log distinguishes one request from three
+# requests that all happen to return the same media-pool item.
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+
+@contextmanager
+def _shared_source_package(portions=((0, 2.5), (2.4, 3.6), (4, 6))):
+    original, _ = _fixture()
+    shared = original["videos"][0]["file"]
+
+    def mutate(m):
+        m["format"] = "oside-davinci/v1.2"
+        for video, portion in zip(m["videos"], portions):
+            video["file"] = shared
+            if portion:
+                video["portion"] = dict(zip(("start", "end"), portion))
+        m["audio"][1]["placements"][0]["videoFile"] = shared
+
+    path, tmp = _mutated_package(mutate)
+    base = Path(path).parent
+    project, restore = _fake_resolve(with_bins=False)
+    try:
+        for csv_name in ("dialogue-cues.csv", "text-tasks.csv"):
+            csv = base / csv_name
+            content = csv.read_text()
+            for video in original["videos"][1:]:
+                content = content.replace(video["file"], shared)
+            csv.write_text(content)
+        project._fps = "24"
+        pool = project.GetMediaPool()
+        pool._disk[str(base / shared)] = (160, 24)
+        for a, frames in zip(original["audio"], (288, 74, 48)):
+            pool._disk[str(base / a["file"])] = (frames, 24)
+        imported = server.import_package(path)
+        assert imported["ok"], imported.get("error")
+        assert imported["expected"]["videos"] == imported["imported"]["videos"] == 1
+        assert pool.imports.count(str(base / shared)) == 1, pool.imports
+        clip, = rapi.find_bin(pool, "VIDEOS").GetClipList()
+        yield path, project, clip
+    finally:
+        restore()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_v12_shared_source_uses_each_entries_points_markers_and_pin():
+    with _shared_source_package() as (path, project, clip):
+        dry = server.build_timeline(path, dry_run=True)
+        assert dry["wouldBuild"], dry
+        built = server.build_timeline(path)
+        assert built["ok"], built
+        tl = project.GetCurrentTimeline()
+        for kind in ("video", "audio"):
+            items = tl.GetItemListInTrack(kind, 1)
+            points = [(x.GetSourceStartFrame(), x.GetSourceEndFrame()) for x in items]
+            assert points == [(0, 60), (58, 86), (96, 144)], points
+            assert all(x.GetMediaPoolItem() is clip for x in items)
+        for plan in (dry["plan"], built["plan"]):
+            assert [(c["startFrame"], c["durationFrames"]) for c in plan["clips"]] == [(0, 60), (60, 28), (88, 48)]
+            assert [m["frame"] for m in plan["markers"]] == [0, 60, 88]
+            assert [c["frame"] for c in plan["cueMarkers"]] == [61, 85, 89]
+            assert plan["vo"][1]["startFrame"] == 60
+            assert plan["textTaskMarkers"][0]["frame"] < 60
+        assert built["plan"]["vo"][1]["placedAt"] == 60
+
+
+def test_v12_shared_source_whole_and_portion_use_the_same_path_chosen_clip():
+    with _shared_source_package((None, (2.4, 3.6), None)) as (path, project, clip):
+        folder = rapi.find_bin(project.GetMediaPool(), "VIDEOS")
+        folder._clips.append(FakeClip(clip.GetName(), 500, path="/different/" + clip.GetName()))
+        built = server.build_timeline(path)
+        assert built["ok"], built
+        items = project.GetCurrentTimeline().GetItemListInTrack("video", 1)
+        assert [(x.GetSourceStartFrame(), x.GetSourceEndFrame()) for x in items] == [(0, 160), (58, 86), (0, 160)]
+        assert all(x.GetMediaPoolItem() is clip for x in items)
+        assert server.verify_import(path)["overall"] == "PASS"
+
+
+def test_v12_gate_reads_each_shared_entry_and_its_sound():
+    for portions in (((0, 2.5), (2.4, 3.6), (4, 6)), (None, None, None)):
+        with _shared_source_package(portions) as (path, project, clip):
+            assert server.build_timeline(path)["ok"]
+            tl = project.GetCurrentTimeline()
+            picture = tl.GetItemListInTrack("video", 1)
+            sound = tl.GetItemListInTrack("audio", 1)
+            good = server.verify_import(path)
+            assert good["overall"] == "PASS", [c for c in good["checks"] if not c["pass"]]
+            assert good["report"]["videos"]["expected"] == 1
+            with open(Path(path).with_name("verify.json")) as f:
+                rows = json.load(f)["clips"]
+            assert [rows[g]["start"] for g in ("g1", "g2", "g3")] == [x.GetStart() - tl.GetStartFrame() for x in picture]
+            other = FakeClip(clip.GetName(), 160)
+            for target, attr, bad in ((picture[1], "_source", (0, 60)), (picture[1], "_media", other),
+                                      (sound[1], "_source", (0, 60)), (sound[1], "_media", other)):
+                with patch.object(target, attr, bad):
+                    result = server.verify_import(path)
+                    prefix = "V1 trim" if target is picture[1] else "A1 trim"
+                    failed = [c for c in result["checks"] if not c["pass"] and c["check"].startswith(prefix)]
+                    assert result["overall"] == "FAIL" and len(failed) == 1, failed
+
+
+def test_v12_legacy_and_basename_refusals():
+    for fmt in ("oside-davinci/v1", "oside-davinci/v1.1"):
+        def repeated(m):
+            m["format"] = fmt
+            m["videos"][1]["file"] = m["videos"][0]["file"]
+        assert "Two package files share the clip name" in _refusal(repeated)
+
+        def picture(m):
+            m["format"] = fmt
+            m["videos"][1]["portion"] = {"start": 1, "end": "picture"}
+        assert 'portion.end "picture" needs format oside-davinci/v1.2' in _refusal(picture)
+
+
+def test_v12_different_paths_sharing_a_basename_are_refused():
+    for first, path in (("videos/scene01_shot1A.mp4", "other/scene01_shot1A.mp4"),
+                        ("videos/scene01_shot1A.mp4", "videos/SCENE01_SHOT1A.MP4"),
+                        ("videos/Straße.mp4", "other/STRASSE.mp4")):
+        def collide(m):
+            m["format"] = "oside-davinci/v1.2"
+            m["videos"][0]["file"] = first
+            m["videos"][1]["file"] = path
+        msg = _refusal(collide)
+        assert "Two package files share the clip name" in msg and path in msg, msg
+
+
+def test_v12_picture_end_is_the_picture_frame_count():
+    measured = []
+    for count, rate, first in ((100, 24, 13), (97, 24, 13), (130, 25, 14), (97, 24000 / 1001, 13)):
+        def picture(m):
+            m["format"] = "oside-davinci/v1.2"
+            m["videos"][1]["portion"] = {"start": 0.53, "end": "picture"}
+        path, tmp = _mutated_package(picture)
+        try:
+            with patch.object(handoff, "probe_video_rate", return_value=rate), \
+                 patch.object(handoff, "probe_video_frames", return_value=count), \
+                 patch.object(handoff, "probe_duration_seconds", return_value=10):
+                dry = server.build_timeline(path, dry_run=True)
+                assert dry["ok"] and dry["wouldBuild"], dry
+                row, = dry["plan"]["portions"]
+                dry_points = (row["startFrame"], row["endFrame"])
+            project, restore = _fake_resolve(manifest_path=path, videos_frames=(120, count, 200))
+            try:
+                rapi.find_bin(project.GetMediaPool(), "VIDEOS")._clips[1]._fps = rate
+                built = server.build_timeline(path)
+                assert built["ok"], built
+                info = project.GetMediaPool().appends[1][0]
+                measured.append(((first, count), dry_points, (info["startFrame"], info["endFrame"])))
+            finally:
+                restore()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    assert all(want == dry == sent for want, dry, sent in measured), measured
+
+
+def test_v12_picture_end_unknown_or_empty_is_refused_before_append():
+    for count, start, reason in ((None, 0, "did not report the frame rate or length"),
+                                 (100, 4.13, "holds no whole frame")):
+        def picture(m):
+            m["format"] = "oside-davinci/v1.2"
+            m["videos"][1]["portion"] = {"start": start, "end": "picture"}
+        path, tmp = _mutated_package(picture)
+        project, restore = _fake_resolve()
+        try:
+            clip = rapi.find_bin(project.GetMediaPool(), "VIDEOS")._clips[1]
+            clip._f, clip._path = count, str(Path(path).parent / "videos/scene01_shot2.mp4")
+            r = server.build_timeline(path)
+            assert not r["ok"] and reason in r["error"], r
+            assert project.GetTimelineCount() == 0 and not project.GetMediaPool().appends
+        finally:
+            restore()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    path, tmp = _mutated_package(picture)
+    try:
+        # Offline the empty file has no nb_frames. The CLI must explain why
+        # the plan cannot promise an end, even with every package file present.
+        proc = subprocess.run([sys.executable, os.path.join(HERE, "..", "pipeline.py"), path, "--dry-run"],
+                              capture_output=True, text=True, timeout=60)
+        report = json.loads(proc.stdout)
+        assert proc.returncode == 1 and "frames would be a guess" in report["error"], report["error"]
+        plan = report["steps"]["plan"]["plan"]
+        assert not plan["wouldBuild"] and plan["portions"][0]["endFrame"] is None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_v12_features():
+    caps = server.capabilities()
+    assert {"shared_source", "picture_end"} <= set(caps["features"]), caps
+    assert "oside-davinci/v1.2" in caps["manifests"]
+
+
+def test_v12_numeric_ends_still_round_inward_and_refuse_overruns():
+    for count, end in ((100, 4.165), (97, 97 / 24)):
+        def numeric(m):
+            m["format"] = "oside-davinci/v1.2"
+            m["videos"][1]["portion"] = {"start": 0, "end": end}
+        path, tmp = _mutated_package(numeric)
+        project, restore = _fake_resolve(manifest_path=path, videos_frames=(120, count, 200))
+        try:
+            built = server.build_timeline(path)
+            if count == 100:
+                assert built["ok"] and built["plan"]["portions"][0]["endFrame"] == 99, built
+            else:
+                assert not built["ok"] and "past the end" in built["error"], built
+                assert not project.GetMediaPool().appends
+        finally:
+            restore()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_v12_release_and_operator_sentences():
+    assert server._version() == "0.10.0"
+    for sentence in ('portion.end "picture" needs format oside-davinci/v1.2',
+                     "to picture end holds no whole frame"):
+        assert _readme_has(sentence), sentence
 
 
 def run(tests, say=print, trace=traceback.print_exc) -> dict:
